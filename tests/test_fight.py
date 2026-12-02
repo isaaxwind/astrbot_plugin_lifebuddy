@@ -110,6 +110,50 @@ class FightTests(unittest.IsolatedAsyncioTestCase):
         self.api.vote_subdiff.assert_awaited_once_with("Bob", 500100001, 2, 3)
         self.assertIn("已投 #1", results[0])
 
+    def _queue(self):
+        voted = {2, 5}
+        rows = []
+        for i in range(1, 8):
+            row = copy.deepcopy(ROW)
+            row["songId"] = 500100000 + i
+            row["title"] = f"Chart-{i:02d}"
+            row["myVote"] = 0 if i in voted else None
+            rows.append(row)
+        return rows
+
+    async def test_pending_lists_only_unvoted_with_original_numbers(self):
+        self.api.list_subdiff.return_value = self._queue()
+        text = (await self.run_command("/fight 未投"))[0]
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "未投 5 / 7")
+        self.assertIn("1. Chart-01  H12  均分6.5  2人打架  你:-  可投1-8", text)
+        self.assertNotIn("Chart-02", text)
+        self.assertNotIn("Chart-05", text)
+        self.assertIn("3. Chart-03  H12  均分6.5  2人打架  你:-  可投1-8", text)
+        self.assertIn("编号跟 /fight 一样", lines[-1])
+        self.assertEqual(len(self.cache.get("admin")), 7)
+        self.assertEqual(self.cache.resolve_index("admin", "2")["title"], "Chart-02")
+
+    async def test_pending_aliases_and_finished(self):
+        self.api.list_subdiff.return_value = self._queue()
+        for command in ("/fight 没投", "/fight todo", "/fight TODO", "/fight pending"):
+            self.api.list_subdiff.reset_mock()
+            text = (await self.run_command(command))[0]
+            self.assertTrue(text.startswith("未投 5 / 7"), command)
+        self.api.list_subdiff.return_value = [self.row]
+        self.assertEqual(await self.run_command("/fight 未投"), ["都投过了（1 张谱）"])
+        self.api.list_subdiff.return_value = []
+        self.assertEqual(await self.run_command("/fight 未投"), ["现在没有要打的谱面"])
+
+    async def test_pending_api_failure_and_unbound(self):
+        self.api.list_subdiff.side_effect = RuntimeError("offline")
+        self.assertEqual(await self.run_command("/fight 未投"), ["接口失败，等会再试"])
+        self.api.list_subdiff.side_effect = None
+        self.assertEqual(
+            await self.run_command("/fight 未投", error="先私聊 /rb bind"),
+            ["先私聊 /rb bind"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

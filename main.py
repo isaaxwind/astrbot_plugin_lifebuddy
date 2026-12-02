@@ -131,7 +131,7 @@ class LifeBuddy(Star):
 
     @filter.command("fight")
     async def fight(self, event: AstrMessageEvent):
-        """打架：/fight  /fight <编号>  /fight <编号> <展示值>"""
+        """打架：/fight  /fight 未投  /fight <编号>  /fight <编号> <展示值>"""
         stop_event(event)
         if self._public_blocked(event):
             return
