@@ -11,9 +11,12 @@ from .store import BuddyStore
 USAGE = (
     "用法：\n"
     "/fight  要打的谱面列表（按谱面编号，不是按歌）\n"
+    "/fight 未投  只看自己还没投的（编号跟完整列表一样）\n"
     "/fight <编号>  当前谱面打架信息\n"
     "/fight <编号> <展示值>  投票"
 )
+
+_PENDING = frozenset({"未投", "没投", "todo", "pending"})
 
 
 def _fight_count(item: dict) -> int:
@@ -54,6 +57,15 @@ async def handle_fight(
 
     if args[0].lower() in ("help", "?"):
         yield event.plain_result(USAGE)
+        return
+
+    if args[0].strip().lower() in _PENDING:
+        try:
+            text = await _render_pending(rbdx, account, cache, gid)
+        except Exception as exc:
+            yield event.plain_result(short_api_error(exc))
+            return
+        yield event.plain_result(text)
         return
 
     if len(args) == 1:
@@ -119,25 +131,43 @@ async def _load_list(rbdx: RbdxAPI, account: str, cache: NumberedCache, gid: str
     return cache.put(gid, items)
 
 
+def _unvoted(item: dict) -> bool:
+    return item.get("myVote") is None
+
+
+def _fight_line(index: int, item: dict) -> str:
+    title = item.get("title") or "?"
+    label = DIFF_LABEL.get(int(item.get("difficulty") or 0), "?")
+    level = item.get("level")
+    avg = item.get("avgLevel")
+    mine = item.get("myVote")
+    mine_text = str(mine) if mine is not None else "-"
+    vr = item.get("voteRange") or []
+    span = f"{min(vr)}-{max(vr)}" if vr else "?"
+    fighters = _fight_count(item)
+    return f"{index}. {title}  {label}{level}  均分{avg}  {fighters}人打架  你:{mine_text}  可投{span}"
+
+
 async def _render_list(rbdx: RbdxAPI, account: str, cache: NumberedCache, gid: str) -> str:
     items = await _load_list(rbdx, account, cache, gid)
     if not items:
         return "现在没有要打的谱面"
-    pending = sum(1 for item in items if item.get("myVote") is None)
+    pending = sum(1 for item in items if _unvoted(item))
     lines = [f"打架 {len(items)} 张谱（未投 {pending}）"]
-    for i, item in enumerate(items, 1):
-        title = item.get("title") or "?"
-        label = DIFF_LABEL.get(int(item.get("difficulty") or 0), "?")
-        level = item.get("level")
-        avg = item.get("avgLevel")
-        mine = item.get("myVote")
-        mine_text = str(mine) if mine is not None else "-"
-        vr = item.get("voteRange") or []
-        span = f"{min(vr)}-{max(vr)}" if vr else "?"
-        fighters = _fight_count(item)
-        lines.append(
-            f"{i}. {title}  {label}{level}  均分{avg}  {fighters}人打架  你:{mine_text}  可投{span}"
-        )
+    lines.extend(_fight_line(i, item) for i, item in enumerate(items, 1))
+    return "\n".join(lines)
+
+
+async def _render_pending(rbdx: RbdxAPI, account: str, cache: NumberedCache, gid: str) -> str:
+    items = await _load_list(rbdx, account, cache, gid)
+    if not items:
+        return "现在没有要打的谱面"
+    pending = [(i, item) for i, item in enumerate(items, 1) if _unvoted(item)]
+    if not pending:
+        return f"都投过了（{len(items)} 张谱）"
+    lines = [f"未投 {len(pending)} / {len(items)}"]
+    lines.extend(_fight_line(i, item) for i, item in pending)
+    lines.append("编号跟 /fight 一样，/fight <编号> <展示值> 投票")
     return "\n".join(lines)
 
 
