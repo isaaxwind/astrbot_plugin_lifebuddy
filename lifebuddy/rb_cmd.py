@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import At, Image, Plain
@@ -51,7 +53,7 @@ def _rb_help(event: AstrMessageEvent, runtime: RbRuntime) -> str:
         f"{bind}\n"
         "/rb who [昵称/QQ/@]\n"
         "/rb user <用户名或四位ID>  查 SKP / 总 PC\n"
-        "/rb recent  （/rb r）\n"
+        "/rb recent  （/rb r）  带到分钟\n"
         "/rb unbind [QQ或用户名]  （仅管理员）\n"
         f"{song}\n"
         "/rb chart <曲名或SongID> [B/M/H/SP]  谱面图片\n"
@@ -198,6 +200,34 @@ async def _user(event: AstrMessageEvent, runtime: RbRuntime, rest: list[str]):
     yield event.plain_result(_user_text(data))
 
 
+_PLAYED_AT = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})")
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _format_played_at(value) -> str:
+    if value is None or value is False or value == "":
+        return ""
+    if isinstance(value, (int, float)):
+        try:
+            when = datetime.fromtimestamp(float(value), _SHANGHAI)
+        except (OverflowError, OSError, ValueError):
+            return ""
+        return when.strftime("%Y-%m-%d %H:%M")
+    raw = str(value).strip()
+    if raw.isdigit():
+        return _format_played_at(int(raw))
+    if raw.endswith("Z") or re.search(r"[+-]\d{2}:?\d{2}$", raw):
+        try:
+            when = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(_SHANGHAI)
+        except ValueError:
+            return ""
+        return when.strftime("%Y-%m-%d %H:%M")
+    match = _PLAYED_AT.match(raw)
+    if not match:
+        return ""
+    return f"{match.group(1)} {match.group(2)}"
+
+
 def _recent_text(play: dict) -> str:
     title = str(play.get("title") or play.get("songId") or "???")
     artist = str(play.get("artist") or "")
@@ -212,6 +242,9 @@ def _recent_text(play: dict) -> str:
     if artist:
         lines.append(artist)
     lines.append(f"{diff}  {score}  AR {ar}  {rank}".rstrip())
+    played_at = _format_played_at(play.get("playedAt"))
+    if played_at:
+        lines.append(played_at)
     return "\n".join(lines)
 
 
