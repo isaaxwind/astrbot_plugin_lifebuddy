@@ -9,7 +9,7 @@ OVERVIEW = (
     "生活好基友\n"
     "/help <指令>  看某一条的用法\n"
     "\n"
-    "/ask  /rbdx  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
+    "/ask  /rbdx  /recommend  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
     "来首XXX  XXX是什么歌"
 )
 
@@ -48,6 +48,15 @@ TOPICS: dict[str, str] = {
         "/rbdx arcade ryu  随机带 ryu 的街机谱，可再加等级\n"
         "关键词可用 * ? 通配，或 /正则/\n"
         "test / test_all / 英国人 要在管理页填 wip_group_ids"
+    ),
+    "recommend": (
+        "/recommend  从内测谱里随机 4 首凑一个散包\n"
+        "只要 14 级及以下，4 个做谱人不能重复\n"
+        "不含英国人（MENDES）和韩国人（Ixz&）\n"
+        "/recommend exact  正好 11、12、13、14 各一首\n"
+        "/recommend all  算上英国人和韩国人\n"
+        "/recommend all exact\n"
+        "要在管理页填 wip_group_ids，且本群要能看内测谱"
     ),
     "rb": (
         "/rb bind  群里不能绑，请私聊机器人\n"
@@ -176,6 +185,8 @@ ALIASES = {
     "帮助": "help",
     "ask": "ask",
     "rbdx": "rbdx",
+    "recommend": "recommend",
+    "散包": "recommend",
     "rb": "rb",
     "bind": "rb",
     "绑号": "rb",
