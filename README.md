@@ -9,8 +9,8 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rbdx` / `/rbdx 12` | 随机自制谱，可选指定 B/M/H 等级 |
 | `/rbdx arcade ryu` | 管理群：随机一首街机里带 ryu 的谱；街机不显示谱师 |
 | `/rbdx test 12` / `/rbdx test_all` | 管理群+内测群：内测 / 全部内测 |
-| `/recommend` | 内测谱里随机 4 首散包：14 级及以下，做谱人不重复，不含英国人和韩国人 |
-| `/recommend exact` | 正好 11、12、13、14 各一首 |
+| `/recommend` | 内测谱 Hard 里随机 4 首散包：14 级及以下，做谱人不重复，不含英国人和韩国人 |
+| `/recommend exact` | 一首 Hard 11、一首 Hard 12，再加两首 Hard 13 或 14 |
 | `/recommend all` / `/recommend all exact` | 同一规则，算上英国人（MENDES）和韩国人（Ixz&） |
 | `/rb chart <曲名或SongID> [B/M/H/SP]` | 输出谱面图片，默认 H；也可用 `/rb 谱面`，只返回一张完整原图 |
 | `/rb chart arcade <曲名或SongID> H` | 管理群街机谱；test/test_all/英国人沿用内测群权限 |

@@ -50,10 +50,10 @@ TOPICS: dict[str, str] = {
         "test / test_all / 英国人 要在管理页填 wip_group_ids"
     ),
     "recommend": (
-        "/recommend  从内测谱里随机 4 首凑一个散包\n"
-        "只要 14 级及以下，4 个做谱人不能重复\n"
+        "/recommend  从内测谱 Hard 里随机 4 首凑一个散包\n"
+        "只要 14 级及以下，4 个做谱人不能重复，不看 Basic / Medium\n"
         "不含英国人（MENDES）和韩国人（Ixz&）\n"
-        "/recommend exact  正好 11、12、13、14 各一首\n"
+        "/recommend exact  一首 11、一首 12，再加两首 13 或 14\n"
         "/recommend all  算上英国人和韩国人\n"
         "/recommend all exact\n"
         "要在管理页填 wip_group_ids，且本群要能看内测谱"

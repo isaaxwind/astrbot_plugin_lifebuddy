@@ -7,18 +7,18 @@ from typing import Any
 from astrbot.api.event import AstrMessageEvent
 
 from .identity import group_key
-from .rbdx import RbdxAPI, format_level_label, song_charter, song_sp_level
+from .rbdx import RbdxAPI, format_level_label, song_charter
 from .settings import Settings
 
 PACK_SIZE = 4
 MAX_LEVEL = 14
-EXACT_LEVELS = (11, 12, 13, 14)
+HARD_INDEX = 2
 _EXACT_TRIES = 80
 _BACKTRACK_LIMIT = 20000
 
 USAGE = (
-    "/recommend  从内测谱里随机 4 首，14 级及以下，做谱人不重复\n"
-    "/recommend exact  正好 11、12、13、14 各一首\n"
+    "/recommend  从内测谱 Hard 里随机 4 首，14 级及以下，做谱人不重复\n"
+    "/recommend exact  一首 11、一首 12，再加两首 13 或 14\n"
     "/recommend all  算上英国人和韩国人\n"
     "/recommend all exact"
 )
@@ -64,33 +64,21 @@ def chart_options(song: dict[str, Any]) -> list[ChartOption]:
     levels = list(song.get("level") or [])
     subdiffs = list(song.get("subdiff") or [])
     labels = list(song.get("levelLabels") or [])
-    found: list[ChartOption] = []
-    for idx in range(3):
-        try:
-            level = int(levels[idx]) if idx < len(levels) else 0
-        except (TypeError, ValueError):
-            continue
-        if level <= 0:
-            continue
-        try:
-            subdiff = int(subdiffs[idx]) if idx < len(subdiffs) else 0
-        except (TypeError, ValueError):
-            subdiff = 0
-        label = str(labels[idx]).strip() if idx < len(labels) and labels[idx] else ""
-        found.append(
-            ChartOption(song_id, name, charter, key, level, _level_text(level, subdiff, label))
-        )
-
-    sp = song_sp_level(song)
-    if sp:
-        special = song.get("special") if isinstance(song.get("special"), dict) else {}
-        try:
-            subdiff = int((special or {}).get("ExtSubdiff") or 0)
-        except (TypeError, ValueError):
-            subdiff = 0
-        label = str((special or {}).get("ExtLevelLabel") or "").strip()
-        found.append(ChartOption(song_id, name, charter, key, sp, _level_text(sp, subdiff, label)))
-    return found
+    if len(levels) <= HARD_INDEX:
+        return []
+    try:
+        level = int(levels[HARD_INDEX])
+    except (TypeError, ValueError):
+        return []
+    if level <= 0:
+        return []
+    try:
+        subdiff = int(subdiffs[HARD_INDEX]) if len(subdiffs) > HARD_INDEX else 0
+    except (TypeError, ValueError):
+        subdiff = 0
+    raw_label = labels[HARD_INDEX] if len(labels) > HARD_INDEX else ""
+    label = str(raw_label).strip() if raw_label else ""
+    return [ChartOption(song_id, name, charter, key, level, _level_text(level, subdiff, label))]
 
 
 def eligible_charts(songs: list[dict[str, Any]], *, include_korean: bool) -> list[ChartOption]:
@@ -125,10 +113,26 @@ def pick_loose(charts: list[ChartOption], rng: random.Random) -> list[ChartOptio
     return None
 
 
-def pick_exact(charts: list[ChartOption], rng: random.Random) -> list[ChartOption] | None:
-    pools = {level: [chart for chart in charts if chart.level == level] for level in EXACT_LEVELS}
-    if any(not pools[level] for level in EXACT_LEVELS):
+def exact_shortage(charts: list[ChartOption]) -> str | None:
+    missing = [str(level) for level in (11, 12) if not any(chart.level == level for chart in charts)]
+    high = [chart for chart in charts if chart.level in (13, 14)]
+    parts: list[str] = []
+    if missing:
+        parts.append(f"没有 {'、'.join(missing)} 级的谱")
+    if len({chart.song_id for chart in high}) < 2 or len({chart.charter_key for chart in high}) < 2:
+        parts.append("13 或 14 级凑不满两首")
+    if not parts:
         return None
+    return "，".join(parts)
+
+
+def pick_exact(charts: list[ChartOption], rng: random.Random) -> list[ChartOption] | None:
+    pool11 = [chart for chart in charts if chart.level == 11]
+    pool12 = [chart for chart in charts if chart.level == 12]
+    high = [chart for chart in charts if chart.level in (13, 14)]
+    if not pool11 or not pool12 or len(high) < 2:
+        return None
+    pools = {"11": pool11, "12": pool12, "high": high}
     for _ in range(_EXACT_TRIES):
         picked = _exact_once(pools, rng)
         if picked:
@@ -136,18 +140,22 @@ def pick_exact(charts: list[ChartOption], rng: random.Random) -> list[ChartOptio
     return _exact_backtrack(pools, rng)
 
 
+def _exact_sort(charts: list[ChartOption]) -> list[ChartOption]:
+    return sorted(charts, key=lambda chart: (chart.level, chart.name, chart.song_id))
+
+
 def _exact_once(
-    pools: dict[int, list[ChartOption]], rng: random.Random
+    pools: dict[str, list[ChartOption]], rng: random.Random
 ) -> list[ChartOption] | None:
     used_songs: set[int] = set()
     used_charters: set[str] = set()
     chosen: list[ChartOption] = []
-    order = list(EXACT_LEVELS)
-    rng.shuffle(order)
-    for level in order:
+    steps = ["11", "12", "high", "high"]
+    rng.shuffle(steps)
+    for step in steps:
         options = [
             chart
-            for chart in pools[level]
+            for chart in pools[step]
             if chart.song_id not in used_songs and chart.charter_key not in used_charters
         ]
         if not options:
@@ -156,23 +164,21 @@ def _exact_once(
         chosen.append(chart)
         used_songs.add(chart.song_id)
         used_charters.add(chart.charter_key)
-    return sorted(chosen, key=lambda chart: chart.level)
+    return _exact_sort(chosen)
 
 
-def _exact_backtrack(
-    pools: dict[int, list[ChartOption]], rng: random.Random
-) -> list[ChartOption] | None:
-    order = sorted(EXACT_LEVELS, key=lambda level: (len(pools[level]), level))
-    shuffled = {level: pools[level][:] for level in order}
+def _exact_backtrack(pools: dict[str, list[ChartOption]], rng: random.Random) -> list[ChartOption] | None:
+    shuffled = {name: items[:] for name, items in pools.items()}
     for items in shuffled.values():
         rng.shuffle(items)
+    steps = sorted(("11", "12"), key=lambda name: len(shuffled[name])) + ["high", "high"]
     nodes = 0
 
     def walk(index: int, used_songs: set[int], used_charters: set[str]) -> list[ChartOption] | None:
         nonlocal nodes
-        if index == len(order):
+        if index == len(steps):
             return []
-        for chart in shuffled[order[index]]:
+        for chart in shuffled[steps[index]]:
             nodes += 1
             if nodes > _BACKTRACK_LIMIT:
                 return None
@@ -190,7 +196,7 @@ def _exact_backtrack(
     found = walk(0, set(), set())
     if not found:
         return None
-    return sorted(found, key=lambda chart: chart.level)
+    return _exact_sort(found)
 
 
 def format_pack(charts: list[ChartOption], *, include_all: bool, exact: bool) -> str:
@@ -231,17 +237,17 @@ async def handle_recommend(event: AstrMessageEvent, rbdx: RbdxAPI, settings: Set
     charts = eligible_charts(songs, include_korean=include_all)
     rng = random.Random()
     if exact:
-        missing = [str(level) for level in EXACT_LEVELS if not any(chart.level == level for chart in charts)]
-        if missing:
-            yield event.plain_result(f"没有 {'、'.join(missing)} 级的谱")
+        shortage = exact_shortage(charts)
+        if shortage:
+            yield event.plain_result(shortage)
             return
         picked = pick_exact(charts, rng)
         if not picked:
-            yield event.plain_result("凑不齐 11、12、13、14 各一首，做谱人不能重复")
+            yield event.plain_result("凑不齐一首 11、一首 12、两首 13 或 14，做谱人不能重复")
             return
     else:
         picked = pick_loose(charts, rng)
         if not picked:
-            yield event.plain_result("凑不齐 4 首（14 级及以下，做谱人不能重复）")
+            yield event.plain_result("凑不齐 4 首 Hard（14 级及以下，做谱人不能重复）")
             return
     yield event.plain_result(format_pack(picked, include_all=include_all, exact=exact))
