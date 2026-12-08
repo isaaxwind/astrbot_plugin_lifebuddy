@@ -44,6 +44,22 @@ def data_dir() -> Path:
 
 
 @dataclass(frozen=True)
+class PackSong:
+    id: int
+    title: str
+    level: str
+    charter: str
+
+
+@dataclass(frozen=True)
+class Pack:
+    id: int
+    name: str
+    position: int
+    songs: tuple[PackSong, ...] = ()
+
+
+@dataclass(frozen=True)
 class JijuQuote:
     text: str
     day: str
@@ -187,6 +203,21 @@ class BuddyStore:
                 ON fudu_chains(group_id, ended_at);
             CREATE INDEX IF NOT EXISTS idx_jiju_daily_group_day
                 ON jiju_daily(group_id, day);
+            CREATE TABLE IF NOT EXISTS packs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pack_songs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pack_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                level TEXT NOT NULL,
+                charter TEXT NOT NULL,
+                position INTEGER NOT NULL
+            );
             """
         )
         cols = {
@@ -941,6 +972,117 @@ class BuddyStore:
         )
         self._conn.commit()
         return int(row["slept_at"])
+
+    def list_packs(self) -> list[Pack]:
+        rows = self._conn.execute(
+            """
+            SELECT id, name, position FROM packs
+            WHERE done = 0
+            ORDER BY position, id
+            """
+        ).fetchall()
+        return [self._pack(row) for row in rows]
+
+    def _pack(self, row: sqlite3.Row) -> Pack:
+        songs = self._conn.execute(
+            """
+            SELECT id, title, level, charter FROM pack_songs
+            WHERE pack_id = ?
+            ORDER BY position, id
+            """,
+            (int(row["id"]),),
+        ).fetchall()
+        return Pack(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            position=int(row["position"]),
+            songs=tuple(
+                PackSong(int(song["id"]), str(song["title"]), str(song["level"]), str(song["charter"]))
+                for song in songs
+            ),
+        )
+
+    def _pack_at(self, index: int) -> Pack | None:
+        packs = self.list_packs()
+        if 1 <= index <= len(packs):
+            return packs[index - 1]
+        return None
+
+    def add_pack(self, name: str) -> Pack:
+        position = self._conn.execute("SELECT COALESCE(MAX(position), 0) + 1 AS n FROM packs").fetchone()["n"]
+        cur = self._conn.execute(
+            "INSERT INTO packs(name, position, done, created_at) VALUES (?,?,0,?)",
+            (name.strip(), int(position), int(time.time())),
+        )
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT id, name, position FROM packs WHERE id = ?", (int(cur.lastrowid),)
+        ).fetchone()
+        return self._pack(row)
+
+    def rename_pack(self, index: int, name: str) -> Pack | None:
+        pack = self._pack_at(index)
+        if pack is None:
+            return None
+        self._conn.execute("UPDATE packs SET name = ? WHERE id = ?", (name.strip(), pack.id))
+        self._conn.commit()
+        return self._pack_at(index)
+
+    def delete_pack(self, index: int) -> Pack | None:
+        pack = self._pack_at(index)
+        if pack is None:
+            return None
+        self._conn.execute("DELETE FROM pack_songs WHERE pack_id = ?", (pack.id,))
+        self._conn.execute("DELETE FROM packs WHERE id = ?", (pack.id,))
+        self._conn.commit()
+        return pack
+
+    def finish_pack(self, index: int) -> Pack | None:
+        pack = self._pack_at(index)
+        if pack is None:
+            return None
+        self._conn.execute("UPDATE packs SET done = 1 WHERE id = ?", (pack.id,))
+        self._conn.commit()
+        return pack
+
+    def move_pack(self, index: int, delta: int) -> Pack | None:
+        packs = self.list_packs()
+        src = index - 1
+        dst = src + delta
+        if not 0 <= src < len(packs) or not 0 <= dst < len(packs):
+            return None
+        left, right = packs[src], packs[dst]
+        self._conn.execute("UPDATE packs SET position = ? WHERE id = ?", (right.position, left.id))
+        self._conn.execute("UPDATE packs SET position = ? WHERE id = ?", (left.position, right.id))
+        self._conn.commit()
+        return self._pack_at(dst + 1)
+
+    def add_pack_song(self, index: int, title: str, level: str, charter: str) -> Pack | None:
+        pack = self._pack_at(index)
+        if pack is None:
+            return None
+        position = self._conn.execute(
+            "SELECT COALESCE(MAX(position), 0) + 1 AS n FROM pack_songs WHERE pack_id = ?",
+            (pack.id,),
+        ).fetchone()["n"]
+        self._conn.execute(
+            """
+            INSERT INTO pack_songs(pack_id, title, level, charter, position)
+            VALUES (?,?,?,?,?)
+            """,
+            (pack.id, title.strip(), level.strip(), charter.strip(), int(position)),
+        )
+        self._conn.commit()
+        return self._pack_at(index)
+
+    def delete_pack_song(self, index: int, song_index: int) -> PackSong | None:
+        pack = self._pack_at(index)
+        if pack is None or not 1 <= song_index <= len(pack.songs):
+            return None
+        song = pack.songs[song_index - 1]
+        self._conn.execute("DELETE FROM pack_songs WHERE id = ?", (song.id,))
+        self._conn.commit()
+        return song
 
 
 def _json_list(raw) -> list[str]:
