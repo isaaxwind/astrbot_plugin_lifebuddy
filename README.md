@@ -26,6 +26,7 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rb recent` / `/rb r` | 先 @ 发消息的人，再封面 + 曲名/作者 + 难度 + score + AR + 评级 |
 | `/rb who <昵称/QQ/@>` | 反查 QQ 再看别人绑的号 |
 | `/rb unbind` | 管理员解绑 |
+| `/rb pack` | 组内群看接下来 4 个包；管理员用 `/rb pack add`、`/rb pack song` 录入，`/rb pack done` 标成已发 |
 | `/advice` | 审核列表（带编号；管理页 `advice_group_ids` 开群） |
 | `/advice 未评` | 只列出自己还没写评的谱；编号与完整列表一致 |
 | `/advice <编号或SongID> [0\|1] [正文]` | 写评（1/ok 可空，默认 ok.；0/ng 必须写评） |

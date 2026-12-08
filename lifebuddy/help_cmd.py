@@ -62,7 +62,9 @@ TOPICS: dict[str, str] = {
         "  关键词可用 * ? 通配，或 /正则/\n"
         "/rb alias list\n"
         "/rb alias add <别名> <SongID或图片URL>\n"
-        "/rb alias del <别名>  仅管理员"
+        "/rb alias del <别名>  仅管理员\n"
+        "/rb pack  接下来 4 个包\n"
+        "/rb pack <序号>  看曲目"
     ),
     "rb_admin": (
         "/rb bind <用户ID或用户名>  管理群可直接绑，一对一不能自己换\n"
@@ -78,7 +80,9 @@ TOPICS: dict[str, str] = {
         "  关键词可用 * ? 通配，或 /正则/\n"
         "/rb alias list\n"
         "/rb alias add <别名> <SongID或图片URL>\n"
-        "/rb alias del <别名>  仅管理员"
+        "/rb alias del <别名>  仅管理员\n"
+        "/rb pack  接下来的包；管理员可 /rb pack add、/rb pack song\n"
+        "/rb pack help  排包的全部用法"
     ),
     "rb_private": (
         "/rb bind <用户ID或用户名> <密码>  一对一，绑过不能自己换\n"
@@ -87,7 +91,9 @@ TOPICS: dict[str, str] = {
         "/rb recent  最近一局（也可 /rb r）\n"
         "/rb chart <曲名或SongID> [B/M/H/SP]  谱面图片（默认 H）\n"
         "/rb song <关键词>  只搜自制谱\n"
-        "  关键词可用 * ? 通配，或 /正则/"
+        "  关键词可用 * ? 通配，或 /正则/\n"
+        "/rb pack  接下来 4 个包\n"
+        "/rb pack help  排包的全部用法"
     ),
     "rb_public": (
         "/rb bind  群里不能绑，请私聊机器人\n"
