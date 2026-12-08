@@ -26,6 +26,7 @@ from .lifebuddy.netease import NeteaseCloudMusicAPI
 from .lifebuddy.rb_cmd import RbRuntime, handle_rb
 from .lifebuddy.rbdx import RbdxAPI
 from .lifebuddy.rbdx_cmd import handle_rbdx
+from .lifebuddy.recommend import handle_recommend
 from .lifebuddy.settings import Settings
 from .lifebuddy.sleep import handle_sleep, handle_sleep_wake
 from .lifebuddy.song import SongRuntime, handle_natural_song
@@ -99,6 +100,15 @@ class LifeBuddy(Star):
         except Exception as exc:
             logger.warning("rbdx failed: %s", exc)
             yield event.plain_result("自制谱列表暂时连不上")
+
+    @filter.command("recommend")
+    async def recommend(self, event: AstrMessageEvent):
+        """散包：/recommend  /recommend exact  /recommend all"""
+        stop_event(event)
+        if self._public_blocked(event):
+            return
+        async for result in handle_recommend(event, self.rbdx, self.settings):
+            yield result
 
     @filter.command("nick")
     async def nick(self, event: AstrMessageEvent):
