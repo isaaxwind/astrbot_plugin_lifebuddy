@@ -18,14 +18,14 @@ from .store import BuddyStore
 
 TOP_N = 10
 USAGE = (
-    "/top note <等级>  已发布谱该等级物量最多的 10 首\n"
-    "/top density <等级>  物量密度（note/秒）最高的 10 首\n"
-    "/bottom note <等级>  物量最少的 10 首\n"
-    "/bottom density <等级>  密度最低的 10 首\n"
+    "/top note [等级]  已发布谱物量最多的 10 首；不写等级=全曲\n"
+    "/top density [等级]  物量密度（note/秒）最高的 10 首\n"
+    "/bottom note [等级]  物量最少的 10 首\n"
+    "/bottom density [等级]  密度最低的 10 首\n"
     "/top warm  预热全部已发布谱的物量缓存（可 /top warm <等级>）\n"
     "/top cache  看缓存进度\n"
     "等级按 B/M/H 整数级匹配，例如 13 含 13.0～13.x\n"
-    "物量按单边 note 数；同一等级重复查会走缓存，warm 完后秒出"
+    "物量按单边 note 数；重复查走缓存，warm 完后秒出"
 )
 
 _METRIC_ALIASES = {
@@ -41,18 +41,18 @@ _WARM_LOCK = asyncio.Lock()
 
 
 def parse_rank_args(args: list[str]) -> tuple[str | None, int | None, str | None]:
-    """Return (metric, level, error)."""
+    """Return (metric, level or None for all charts, error)."""
     if not args:
         return None, None, USAGE
     metric = _METRIC_ALIASES.get(args[0].strip().lower())
     if metric is None:
         return None, None, USAGE
-    if len(args) < 2:
-        return None, None, USAGE
+    if len(args) == 1:
+        return metric, None, None
     try:
         level = int(args[1])
     except ValueError:
-        return None, None, "等级要写整数，例如 /top note 13"
+        return None, None, "等级要写整数，例如 /top note 13；不写等级则查全曲"
     if level <= 0 or level > 20:
         return None, None, "等级不太对"
     return metric, level, None
@@ -85,20 +85,24 @@ def _format_row(index: int, row: ChartStatRow, metric: str) -> str:
     return f"{head}  {row.density:.2f}/s  ({row.notes} notes / {row.end_ms / 1000:.1f}s)"
 
 
-def _title(kind: str, metric: str, level: int) -> str:
+def _scope_label(level: int | None) -> str:
+    return f"{level} 级" if level is not None else "全曲"
+
+
+def _title(kind: str, metric: str, level: int | None) -> str:
+    scope = _scope_label(level)
+    label = "note" if metric == "note" else "density"
     if kind == "top":
         what = "最多" if metric == "note" else "最高"
-        label = "note" if metric == "note" else "density"
-        return f"{level} 级 {label} {what} Top {TOP_N}"
+        return f"{scope} {label} {what} Top {TOP_N}"
     what = "最少" if metric == "note" else "最低"
-    label = "note" if metric == "note" else "density"
-    return f"{level} 级 {label} {what} Bottom {TOP_N}"
+    return f"{scope} {label} {what} Bottom {TOP_N}"
 
 
 def format_ranking(
     kind: str,
     metric: str,
-    level: int,
+    level: int | None,
     rows: list[ChartStatRow],
     meta: CollectMeta | None = None,
 ) -> str:
@@ -107,7 +111,10 @@ def format_ranking(
     picked = ordered[:TOP_N]
     lines = [_title(kind, metric, level)]
     if not picked:
-        lines.append("这个等级暂时没有可读到物量的谱")
+        if level is None:
+            lines.append("暂时没有可读到物量的谱")
+        else:
+            lines.append("这个等级暂时没有可读到物量的谱")
         return "\n".join(lines)
     for index, row in enumerate(picked, start=1):
         lines.append(_format_row(index, row, metric))
@@ -153,7 +160,7 @@ async def _reply(event: AstrMessageEvent, text: str):
 
 
 async def _missing_fetch_count(
-    store: BuddyStore, rbdx: RbdxAPI, level: int
+    store: BuddyStore, rbdx: RbdxAPI, level: int | None
 ) -> tuple[int, int, int]:
     """Return (missing_charts, ready_songs, total_songs)."""
     songs = await rbdx.fetch_catalog("custom")
@@ -267,19 +274,21 @@ async def _handle_rank(
     if error:
         yield event.plain_result(error)
         return
-    assert metric is not None and level is not None
+    assert metric is not None
 
     try:
         missing, _ready, total = await _missing_fetch_count(store, rbdx, level)
     except Exception:
         missing, total = -1, 0
 
+    scope = _scope_label(level)
     if missing == 0 and total > 0:
-        status = f"正在查询（{total} 首已缓存）"
+        status = f"正在查询（{scope} {total} 首已缓存）"
     elif missing > 0:
+        warm_hint = "/top warm" if level is None else f"/top warm {level}"
         status = (
-            f"正在查询：该等级约 {total} 首，还需拉取 {missing} 张物量 JSON"
-            f"（只读文件头；也可用 /top warm {level} 先预热）"
+            f"正在查询：{scope}约 {total} 首，还需拉取 {missing} 张物量 JSON"
+            f"（只读文件头；也可用 {warm_hint} 先预热）"
         )
     else:
         status = "正在查询"

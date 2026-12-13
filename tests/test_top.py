@@ -56,9 +56,14 @@ class ParseArgsTests(unittest.TestCase):
         metric, level, err = parse_rank_args(["物量", "12"])
         self.assertEqual((metric, level, err), ("note", 12, None))
 
+    def test_all_charts_without_level(self):
+        metric, level, err = parse_rank_args(["note"])
+        self.assertEqual((metric, level, err), ("note", None, None))
+        metric, level, err = parse_rank_args(["density"])
+        self.assertEqual((metric, level, err), ("density", None, None))
+
     def test_bad_args(self):
         self.assertIsNotNone(parse_rank_args([])[2])
-        self.assertIsNotNone(parse_rank_args(["note"])[2])
         self.assertIsNotNone(parse_rank_args(["note", "x"])[2])
 
 
@@ -71,6 +76,17 @@ class MatchingTests(unittest.TestCase):
         ]
         pairs = matching_level_charts(songs, 13)
         self.assertEqual([(int(s["id"]), d) for s, d in pairs], [(1, 2), (2, 0), (2, 1)])
+
+    def test_matches_all_charts(self):
+        songs = [
+            {"id": 1, "level": [11, 12, 13]},
+            {"id": 2, "level": [13, 13]},
+        ]
+        pairs = matching_level_charts(songs, None)
+        self.assertEqual(
+            [(int(s["id"]), d) for s, d in pairs],
+            [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)],
+        )
 
     def test_catalog_needed_all_and_level(self):
         songs = [
@@ -103,6 +119,11 @@ class RankingFormatTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith("1. 多"))
         self.assertIn("500", lines[0])
         self.assertTrue(lines[1].startswith("2. 密"))
+
+    def test_top_note_all(self):
+        text = format_ranking("top", "note", None, self._rows())
+        self.assertIn("全曲 note 最多 Top 10", text)
+        self.assertTrue(text.splitlines()[1].startswith("1. 多"))
 
     def test_bottom_density(self):
         text = format_ranking("bottom", "density", 12, self._rows())
@@ -234,6 +255,42 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             ranking = event.sent[-1]
             self.assertIn("1. 多 (H13)  900", ranking)
             self.assertIn("2. 少 (H13)  100", ranking)
+            store.close()
+
+    async def test_all_charts_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "a.db")
+            store.upsert_chart_note_stats(1, {0: (50, 60000), 1: (200, 60000), 2: (900, 60000)})
+            store.upsert_chart_note_stats(2, {2: (100, 60000)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [
+                        {
+                            "id": 1,
+                            "name": "多",
+                            "Charter": "A",
+                            "level": [10, 11, 13],
+                            "levelLabels": ["10", "11", "13"],
+                        },
+                        {
+                            "id": 2,
+                            "name": "少",
+                            "Charter": "B",
+                            "level": [0, 0, 12],
+                            "levelLabels": ["", "", "12"],
+                        },
+                    ]
+
+            event = Event("/top note")
+            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["note"])]
+            self.assertEqual(texts, [])
+            ranking = event.sent[-1]
+            self.assertIn("全曲 note 最多", ranking)
+            self.assertIn("1. 多 (H13)  900", ranking)
+            self.assertIn("2. 多 (M11)  200", ranking)
             store.close()
 
     async def test_yield_fallback_without_send(self):

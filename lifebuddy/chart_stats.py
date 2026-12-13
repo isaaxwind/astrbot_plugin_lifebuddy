@@ -70,8 +70,11 @@ def _level_text(song: dict[str, Any], diff: int, level: int) -> str:
     return format_level_label(level, subdiff)
 
 
-def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple[dict[str, Any], int]]:
-    """Return (song, diff_index) for every B/M/H chart whose integer level matches."""
+def matching_level_charts(
+    songs: list[dict[str, Any]],
+    level: int | None = None,
+) -> list[tuple[dict[str, Any], int]]:
+    """Return (song, diff_index) for B/M/H charts. level=None means every chart."""
     out: list[tuple[dict[str, Any], int]] = []
     for song in songs:
         levels = list(song.get("level") or [])
@@ -80,8 +83,9 @@ def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple
                 value = int(levels[diff])
             except (TypeError, ValueError):
                 continue
-            if value == level:
-                out.append((song, diff))
+            if level is not None and value != level:
+                continue
+            out.append((song, diff))
     return out
 
 
@@ -332,10 +336,11 @@ async def warm_chart_stats(
 async def collect_level_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
-    level: int,
+    level: int | None = None,
     *,
     progress: ProgressCb | None = None,
 ) -> tuple[list[ChartStatRow], CollectMeta]:
+    """Collect chart stats for one integer level, or every published chart when level is None."""
     songs = await rbdx.fetch_catalog("custom")
     pairs = matching_level_charts(songs, level)
     if not pairs:
