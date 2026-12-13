@@ -230,6 +230,72 @@ async def ensure_song_stats(
     return ok, failed
 
 
+def catalog_needed_diffs(
+    songs: list[dict[str, Any]],
+    level: int | None = None,
+) -> dict[int, set[int]]:
+    """song_id -> B/M/H diffs to cache. level=None means every published chart."""
+    needed: dict[int, set[int]] = {}
+    for song in songs:
+        try:
+            song_id = int(song.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if song_id <= 0:
+            continue
+        levels = list(song.get("level") or [])
+        for diff in range(min(3, len(levels))):
+            try:
+                value = int(levels[diff])
+            except (TypeError, ValueError):
+                continue
+            if level is not None and value != level:
+                continue
+            needed.setdefault(song_id, set()).add(diff)
+    return needed
+
+
+def cache_coverage(
+    store: BuddyStore,
+    needed: dict[int, set[int]],
+) -> tuple[int, int, int]:
+    """Return (ready_songs, total_songs, missing_songs)."""
+    ready = 0
+    for song_id, want in needed.items():
+        cached = store.get_chart_note_stats(song_id)
+        if want.issubset(cached.keys()):
+            ready += 1
+    total = len(needed)
+    return ready, total, total - ready
+
+
+async def warm_chart_stats(
+    store: BuddyStore,
+    rbdx: RbdxAPI,
+    *,
+    level: int | None = None,
+    progress: ProgressCb | None = None,
+) -> CollectMeta:
+    """Download missing packages into SQLite cache for one level or the whole catalog."""
+    songs = await rbdx.fetch_catalog("custom")
+    needed = catalog_needed_diffs(songs, level)
+    if not needed:
+        return CollectMeta(0, 0, 0, 0, 0)
+    by_id = {int(song["id"]): song for song in songs if song.get("id") and int(song["id"]) in needed}
+    ready, total, _missing = cache_coverage(store, needed)
+    downloaded, failed = await ensure_song_stats(
+        store, rbdx, list(by_id.values()), needed, progress=progress
+    )
+    chart_count = sum(len(diffs) for diffs in needed.values())
+    return CollectMeta(
+        matched_charts=chart_count,
+        unique_songs=total,
+        downloaded=downloaded,
+        failed=failed,
+        from_cache=ready,
+    )
+
+
 async def collect_level_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
@@ -243,20 +309,9 @@ async def collect_level_stats(
         return [], CollectMeta(0, 0, 0, 0, 0)
 
     by_id = {int(song["id"]): song for song, _diff in pairs if song.get("id")}
-    needed: dict[int, set[int]] = {}
-    for song, diff in pairs:
-        try:
-            song_id = int(song.get("id") or 0)
-        except (TypeError, ValueError):
-            continue
-        needed.setdefault(song_id, set()).add(diff)
-
-    missing = 0
-    for song_id, want in needed.items():
-        cached = store.get_chart_note_stats(song_id)
-        if not want.issubset(cached.keys()):
-            missing += 1
-    from_cache = len(needed) - missing
+    needed = catalog_needed_diffs(songs, level)
+    ready, total, _missing = cache_coverage(store, needed)
+    from_cache = ready
 
     downloaded, failed = await ensure_song_stats(
         store, rbdx, list(by_id.values()), needed, progress=progress
@@ -288,7 +343,7 @@ async def collect_level_stats(
         )
     meta = CollectMeta(
         matched_charts=len(pairs),
-        unique_songs=len(needed),
+        unique_songs=total,
         downloaded=downloaded,
         failed=failed,
         from_cache=from_cache,

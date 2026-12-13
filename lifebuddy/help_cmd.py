@@ -70,13 +70,15 @@ TOPICS: dict[str, str] = {
     "top": (
         "/top note <等级>  已发布谱该等级物量最多的 10 首\n"
         "/top density <等级>  物量密度（note/秒）最高的 10 首\n"
-        "先回「正在查询」，首次该等级会下谱包并报进度，缓存后秒出\n"
+        "/top warm  预热全部物量缓存；/top warm <等级> 只预热该等级\n"
+        "/top cache  看缓存进度\n"
+        "同一等级重复查走缓存；warm 完后 /top /bottom 秒出\n"
         "等级按 B/M/H 整数级，物量按单边 note"
     ),
     "bottom": (
         "/bottom note <等级>  已发布谱该等级物量最少的 10 首\n"
         "/bottom density <等级>  物量密度最低的 10 首\n"
-        "先回「正在查询」，首次该等级会下谱包并报进度，缓存后秒出\n"
+        "缓存与 /top warm /top cache 共用\n"
         "等级按 B/M/H 整数级，物量按单边 note"
     ),
     "rb": (

@@ -1105,6 +1105,13 @@ class BuddyStore:
             out[int(row["diff"])] = (int(row["notes"]), int(row["end_ms"]))
         return out
 
+    def chart_note_stats_counts(self) -> tuple[int, int]:
+        """Return (distinct song_id count, row count)."""
+        row = self._conn.execute(
+            "SELECT COUNT(DISTINCT song_id), COUNT(*) FROM chart_note_stats"
+        ).fetchone()
+        return int(row[0] or 0), int(row[1] or 0)
+
     def upsert_chart_note_stats(
         self, song_id: int, stats: dict[int, tuple[int, int]]
     ) -> None:

@@ -19,11 +19,13 @@ except ImportError:
 from lifebuddy.chart_stats import (
     ChartStatRow,
     CollectMeta,
+    cache_coverage,
+    catalog_needed_diffs,
     matching_level_charts,
     parse_package_stats,
 )
 from lifebuddy.store import BuddyStore
-from lifebuddy.top_cmd import format_ranking, handle_top, parse_rank_args
+from lifebuddy.top_cmd import format_ranking, format_warm_result, handle_top, parse_rank_args, parse_warm_args
 
 
 class Event:
@@ -66,6 +68,21 @@ class MatchingTests(unittest.TestCase):
         ]
         pairs = matching_level_charts(songs, 13)
         self.assertEqual([(int(s["id"]), d) for s, d in pairs], [(1, 2), (2, 0), (2, 1)])
+
+    def test_catalog_needed_all_and_level(self):
+        songs = [
+            {"id": 1, "level": [11, 12, 13]},
+            {"id": 2, "level": [13, 13, 14]},
+        ]
+        self.assertEqual(catalog_needed_diffs(songs, None), {1: {0, 1, 2}, 2: {0, 1, 2}})
+        self.assertEqual(catalog_needed_diffs(songs, 13), {1: {2}, 2: {0, 1}})
+
+
+class WarmArgsTests(unittest.TestCase):
+    def test_all_and_level(self):
+        self.assertEqual(parse_warm_args([]), (None, None))
+        self.assertEqual(parse_warm_args(["13"]), (13, None))
+        self.assertIsNotNone(parse_warm_args(["x"])[1])
 
 
 class RankingFormatTests(unittest.TestCase):
@@ -127,6 +144,16 @@ class StoreCacheTests(unittest.TestCase):
             store.upsert_chart_note_stats(9, {0: (10, 1000), 2: (30, 2000)})
             got = store.get_chart_note_stats(9)
             self.assertEqual(got, {0: (10, 1000), 2: (30, 2000)})
+            self.assertEqual(store.chart_note_stats_counts(), (1, 2))
+            store.close()
+
+    def test_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "c.db")
+            store.upsert_chart_note_stats(1, {0: (1, 1000), 1: (2, 1000), 2: (3, 1000)})
+            needed = {1: {0, 1, 2}, 2: {2}}
+            ready, total, missing = cache_coverage(store, needed)
+            self.assertEqual((ready, total, missing), (1, 2, 1))
             store.close()
 
 
@@ -192,6 +219,48 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("正在查询", texts[0])
             self.assertIn("1. 多 (H13)  900", texts[1])
             store.close()
+
+    async def test_warm_already_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "w.db")
+            store.upsert_chart_note_stats(1, {2: (10, 1000)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [{"id": 1, "name": "a", "level": [0, 0, 13]}]
+
+            event = Event("/top warm 13")
+            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["warm", "13"])]
+            self.assertEqual(texts, [])
+            self.assertTrue(any("已全部缓存" in msg for msg in event.sent))
+            store.close()
+
+    async def test_cache_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "s.db")
+            store.upsert_chart_note_stats(1, {0: (1, 1), 1: (1, 1), 2: (1, 1)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [
+                        {"id": 1, "level": [10, 11, 12]},
+                        {"id": 2, "level": [10, 11, 12]},
+                    ]
+
+            event = Event("/top cache")
+            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["cache"])]
+            self.assertEqual(texts, [])
+            self.assertTrue(any("1/2" in msg and "还缺 1" in msg for msg in event.sent))
+            store.close()
+
+    def test_format_warm_result(self):
+        text = format_warm_result(CollectMeta(9, 3, 2, 0, 1), level=None)
+        self.assertIn("全部已发布谱", text)
+        self.assertIn("本轮下载 2", text)
 
 
 if __name__ == "__main__":

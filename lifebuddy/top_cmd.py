@@ -4,7 +4,14 @@ import asyncio
 
 from astrbot.api.event import AstrMessageEvent
 
-from .chart_stats import ChartStatRow, CollectMeta, collect_level_stats, matching_level_charts
+from .chart_stats import (
+    ChartStatRow,
+    CollectMeta,
+    cache_coverage,
+    catalog_needed_diffs,
+    collect_level_stats,
+    warm_chart_stats,
+)
 from .rbdx import RbdxAPI
 from .store import BuddyStore
 
@@ -14,8 +21,10 @@ USAGE = (
     "/top density <等级>  物量密度（note/秒）最高的 10 首\n"
     "/bottom note <等级>  物量最少的 10 首\n"
     "/bottom density <等级>  密度最低的 10 首\n"
+    "/top warm  预热全部已发布谱的物量缓存（可 /top warm <等级>）\n"
+    "/top cache  看缓存进度\n"
     "等级按 B/M/H 整数级匹配，例如 13 含 13.0～13.x\n"
-    "物量按单边 note 数；首次查某等级会下谱包并缓存，之后秒出"
+    "物量按单边 note 数；同一等级重复查会走缓存，warm 完后秒出"
 )
 
 _METRIC_ALIASES = {
@@ -26,6 +35,8 @@ _METRIC_ALIASES = {
     "dens": "density",
     "密度": "density",
 }
+
+_WARM_LOCK = asyncio.Lock()
 
 
 def parse_rank_args(args: list[str]) -> tuple[str | None, int | None, str | None]:
@@ -44,6 +55,19 @@ def parse_rank_args(args: list[str]) -> tuple[str | None, int | None, str | None
     if level <= 0 or level > 20:
         return None, None, "等级不太对"
     return metric, level, None
+
+
+def parse_warm_args(args: list[str]) -> tuple[int | None, str | None]:
+    """Return (level or None for all, error). args is after the warm token."""
+    if not args:
+        return None, None
+    try:
+        level = int(args[0])
+    except ValueError:
+        return None, "等级要写整数，例如 /top warm 13；不加等级则预热全部"
+    if level <= 0 or level > 20:
+        return None, "等级不太对"
+    return level, None
 
 
 def _sort_key(row: ChartStatRow, metric: str, *, reverse: bool) -> tuple:
@@ -94,6 +118,22 @@ def format_ranking(
     return "\n".join(lines)
 
 
+def format_warm_result(meta: CollectMeta, *, level: int | None) -> str:
+    scope = f"{level} 级" if level is not None else "全部已发布谱"
+    if meta.unique_songs <= 0:
+        return f"{scope}没有可缓存的谱"
+    lines = [
+        f"预热完成：{scope}",
+        f"歌曲 {meta.unique_songs} 首 / 谱面 {meta.matched_charts} 张",
+        f"本轮下载 {meta.downloaded}，失败 {meta.failed}，开始前已缓存 {meta.from_cache}",
+    ]
+    if meta.failed:
+        lines.append("失败的下次 /top warm 会重试；已成功的会留在缓存")
+    else:
+        lines.append("之后 /top /bottom 查这些等级会走缓存秒出")
+    return "\n".join(lines)
+
+
 async def _safe_send(event: AstrMessageEvent, text: str) -> bool:
     """Send immediately outside the yield pipeline. Returns False if unavailable."""
     send = getattr(event, "send", None)
@@ -106,24 +146,110 @@ async def _safe_send(event: AstrMessageEvent, text: str) -> bool:
         return False
 
 
+async def _reply(event: AstrMessageEvent, text: str):
+    if not await _safe_send(event, text):
+        yield event.plain_result(text)
+
+
 async def _missing_package_count(
     store: BuddyStore, rbdx: RbdxAPI, level: int
 ) -> tuple[int, int]:
     songs = await rbdx.fetch_catalog("custom")
-    pairs = matching_level_charts(songs, level)
-    needed: dict[int, set[int]] = {}
-    for song, diff in pairs:
+    needed = catalog_needed_diffs(songs, level)
+    ready, total, missing = cache_coverage(store, needed)
+    return missing, total
+
+
+async def _handle_cache_status(
+    event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxAPI
+):
+    try:
+        songs = await rbdx.fetch_catalog("custom")
+        needed = catalog_needed_diffs(songs, None)
+        ready, total, missing = cache_coverage(store, needed)
+        song_rows, chart_rows = store.chart_note_stats_counts()
+    except Exception:
+        async for item in _reply(event, "缓存状态读不到"):
+            yield item
+        return
+    text = (
+        f"物量缓存：歌曲 {ready}/{total} 已齐"
+        f"（还缺 {missing}）\n"
+        f"库里已有 {song_rows} 首歌、{chart_rows} 张谱面记录\n"
+        f"预热：/top warm  或  /top warm <等级>"
+    )
+    async for item in _reply(event, text):
+        yield item
+
+
+async def _handle_warm(
+    event: AstrMessageEvent,
+    store: BuddyStore,
+    rbdx: RbdxAPI,
+    args: list[str],
+):
+    level, error = parse_warm_args(args)
+    if error:
+        async for item in _reply(event, error):
+            yield item
+        return
+
+    if _WARM_LOCK.locked():
+        async for item in _reply(event, "已有预热在跑，等它结束或中断后再试"):
+            yield item
+        return
+
+    try:
+        songs = await rbdx.fetch_catalog("custom")
+        needed = catalog_needed_diffs(songs, level)
+        ready, total, missing = cache_coverage(store, needed)
+    except Exception:
+        async for item in _reply(event, "曲目列表暂时连不上"):
+            yield item
+        return
+
+    scope = f"{level} 级" if level is not None else "全部已发布谱"
+    if total <= 0:
+        async for item in _reply(event, f"{scope}没有可缓存的谱"):
+            yield item
+        return
+    if missing <= 0:
+        async for item in _reply(
+            event, f"{scope}已全部缓存（{ready}/{total}），可直接 /top note …"
+        ):
+            yield item
+        return
+
+    status = (
+        f"开始预热{scope}：还需下载 {missing}/{total} 个谱包"
+        f"（会报进度，中断后已下到的会保留）"
+    )
+    if not await _safe_send(event, status):
+        yield event.plain_result(status)
+
+    last_progress = 0
+
+    async def on_progress(done: int, total_n: int) -> None:
+        nonlocal last_progress
+        if done == last_progress:
+            return
+        last_progress = done
+        await _safe_send(event, f"预热进度 {done}/{total_n}")
+
+    async with _WARM_LOCK:
         try:
-            song_id = int(song.get("id") or 0)
-        except (TypeError, ValueError):
-            continue
-        needed.setdefault(song_id, set()).add(diff)
-    missing = 0
-    for song_id, want in needed.items():
-        cached = store.get_chart_note_stats(song_id)
-        if not want.issubset(cached.keys()):
-            missing += 1
-    return missing, len(needed)
+            meta = await warm_chart_stats(
+                store, rbdx, level=level, progress=on_progress
+            )
+            text = format_warm_result(meta, level=level)
+            if not await _safe_send(event, text):
+                yield event.plain_result(text)
+        except asyncio.CancelledError:
+            await _safe_send(event, "预热被中断，已下到的会留在缓存，再 /top warm 继续")
+            raise
+        except Exception:
+            if not await _safe_send(event, "预热失败，稍后再试"):
+                yield event.plain_result("预热失败，稍后再试")
 
 
 async def _handle_rank(
@@ -150,12 +276,11 @@ async def _handle_rank(
     elif missing > 0:
         status = (
             f"正在查询：该等级约 {total} 首，还需下载 {missing} 个谱包"
-            f"（首次较慢，会报进度；下完会缓存）"
+            f"（首次较慢，会报进度；也可用 /top warm {level} 先预热）"
         )
     else:
         status = "正在查询"
 
-    # Prefer immediate send so the second reply isn't stuck behind a long generator.
     if not await _safe_send(event, status):
         yield event.plain_result(status)
 
@@ -173,7 +298,6 @@ async def _handle_rank(
             store, rbdx, level, progress=on_progress
         )
         text = format_ranking(kind, metric, level, rows, meta)
-        # Send the ranking immediately; a lone late yield can be dropped after a long wait.
         if not await _safe_send(event, text):
             yield event.plain_result(text)
     except asyncio.CancelledError:
@@ -187,6 +311,15 @@ async def _handle_rank(
 async def handle_top(
     event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxAPI, args: list[str]
 ):
+    if args and args[0].strip().lower() in {"warm", "cache", "预热", "缓存"}:
+        head = args[0].strip().lower()
+        if head in {"cache", "缓存"}:
+            async for result in _handle_cache_status(event, store, rbdx):
+                yield result
+            return
+        async for result in _handle_warm(event, store, rbdx, args[1:]):
+            yield result
+        return
     async for result in _handle_rank(event, store, rbdx, kind="top", args=args):
         yield result
 
