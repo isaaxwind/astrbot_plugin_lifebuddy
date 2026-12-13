@@ -1,2 +1,3 @@
 aiohttp
 Pillow
+dade>=0.4.0
