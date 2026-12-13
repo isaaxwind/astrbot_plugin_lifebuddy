@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import plistlib
+import re
 import struct
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -16,8 +17,11 @@ from .store import BuddyStore
 
 DIFF_LABELS = ("B", "M", "H")
 DIFF_ENTRIES = ("note_bas", "note_med", "note_har")
-_FETCH_CONCURRENCY = 20
-_PACKAGE_TIMEOUT = 45
+_FETCH_CONCURRENCY = 40
+_JSON_TIMEOUT = 20
+_JSON_HEADER_LIMIT = 8192
+_LENGTH_RE = re.compile(br'"length"\s*:\s*(-?\d+)')
+_NUMNOTES_RE = re.compile(br'"numnotes"\s*:\s*(-?\d+)')
 ProgressCb = Callable[[int, int], Awaitable[None] | None]
 
 
@@ -66,8 +70,11 @@ def _level_text(song: dict[str, Any], diff: int, level: int) -> str:
     return format_level_label(level, subdiff)
 
 
-def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple[dict[str, Any], int]]:
-    """Return (song, diff_index) for every B/M/H chart whose integer level matches."""
+def matching_level_charts(
+    songs: list[dict[str, Any]],
+    level: int | None = None,
+) -> list[tuple[dict[str, Any], int]]:
+    """Return (song, diff_index) for B/M/H charts. level=None means every chart."""
     out: list[tuple[dict[str, Any], int]] = []
     for song in songs:
         levels = list(song.get("level") or [])
@@ -76,9 +83,23 @@ def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple
                 value = int(levels[diff])
             except (TypeError, ValueError):
                 continue
-            if value == level:
-                out.append((song, diff))
+            if level is not None and value != level:
+                continue
+            out.append((song, diff))
     return out
+
+
+def parse_note_json_header(data: bytes) -> tuple[int, int] | None:
+    """Parse raw note_*.json prefix into (per_side_notes, end_ms)."""
+    m_len = _LENGTH_RE.search(data)
+    m_notes = _NUMNOTES_RE.search(data)
+    if m_len is None or m_notes is None:
+        return None
+    end_ms = int(m_len.group(1))
+    notes = int(m_notes.group(1))
+    if end_ms <= 0 or notes <= 0:
+        return None
+    return notes // 2, end_ms
 
 
 def parse_package_stats(
@@ -86,7 +107,10 @@ def parse_package_stats(
     *,
     diffs: set[int] | None = None,
 ) -> dict[int, tuple[int, int]]:
-    """Decrypt a .rb package and return {diff: (per_side_notes, end_ms)}."""
+    """Decrypt a .rb package and return {diff: (per_side_notes, end_ms)}.
+
+    Kept as a fallback / offline test helper. Live /top uses note JSON instead.
+    """
     from .rb_cipher import BFCodec, chart_keys
 
     archive = zipfile.ZipFile(io.BytesIO(data))
@@ -125,6 +149,15 @@ def parse_package_stats(
     return out
 
 
+def note_json_url_for(song_id: int, diff: int, rbdx: RbdxAPI) -> str:
+    if song_id <= 0 or diff < 0 or diff >= len(DIFF_ENTRIES):
+        return ""
+    base = (rbdx.settings.rbdx_image_base or "").rstrip("/")
+    if not base:
+        return ""
+    return f"{base}/data/rbdx/level/raw/{song_id}/{DIFF_ENTRIES[diff]}.json"
+
+
 def package_url_for(song: dict[str, Any], rbdx: RbdxAPI) -> str:
     raw = str(song.get("url") or "").strip()
     if raw.startswith(("http://", "https://")):
@@ -139,20 +172,29 @@ def package_url_for(song: dict[str, Any], rbdx: RbdxAPI) -> str:
     return f"{base}/data/rbdx/level/{song_id}.rb"
 
 
-async def _download_package(rbdx: RbdxAPI, url: str) -> bytes:
+async def _fetch_note_json_stats(rbdx: RbdxAPI, url: str) -> tuple[int, int] | None:
+    """Read only the JSON header (length/numnotes) then stop downloading the notes array."""
     if not url:
-        return b""
+        return None
     session = await rbdx._session_get()
-    timeout = aiohttp.ClientTimeout(total=_PACKAGE_TIMEOUT, sock_connect=10)
+    timeout = aiohttp.ClientTimeout(total=_JSON_TIMEOUT, sock_connect=8)
     async with session.get(
         url,
-        headers=rbdx._http_headers(accept="*/*"),
+        headers=rbdx._http_headers(accept="application/json"),
         timeout=timeout,
         proxy=rbdx._proxy(),
     ) as response:
         if response.status != 200:
-            return b""
-        return await response.read()
+            return None
+        buf = bytearray()
+        async for chunk in response.content.iter_chunked(2048):
+            buf.extend(chunk)
+            parsed = parse_note_json_header(bytes(buf))
+            if parsed is not None:
+                return parsed
+            if len(buf) >= _JSON_HEADER_LIMIT:
+                break
+        return parse_note_json_header(bytes(buf))
 
 
 async def ensure_song_stats(
@@ -163,8 +205,8 @@ async def ensure_song_stats(
     *,
     progress: ProgressCb | None = None,
 ) -> tuple[int, int]:
-    """Fetch and cache missing chart stats. Returns (downloaded_ok, failed)."""
-    todo: list[tuple[dict[str, Any], set[int]]] = []
+    """Fetch and cache missing chart stats from note_*.json. Returns (ok_charts, failed)."""
+    todo: list[tuple[int, int]] = []
     for song in songs:
         try:
             song_id = int(song.get("id") or 0)
@@ -174,48 +216,31 @@ async def ensure_song_stats(
         if not want:
             continue
         cached = store.get_chart_note_stats(song_id)
-        if want.issubset(cached.keys()):
-            continue
-        todo.append((song, want))
+        for diff in sorted(want):
+            if diff not in cached:
+                todo.append((song_id, diff))
     if not todo:
         return 0, 0
 
     sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
-    loop = asyncio.get_running_loop()
     total = len(todo)
     finished = 0
     ok = 0
     failed = 0
     lock = asyncio.Lock()
 
-    async def one(song: dict[str, Any], want: set[int]) -> None:
+    async def one(song_id: int, diff: int) -> None:
         nonlocal finished, ok, failed
-        try:
-            song_id = int(song.get("id") or 0)
-        except (TypeError, ValueError):
-            async with lock:
-                finished += 1
-                failed += 1
-            return
-        url = package_url_for(song, rbdx)
-        data = b""
+        url = note_json_url_for(song_id, diff, rbdx)
+        tip: tuple[int, int] | None = None
         async with sem:
             try:
-                data = await _download_package(rbdx, url)
+                tip = await _fetch_note_json_stats(rbdx, url)
             except Exception:
-                data = b""
-        parsed: dict[int, tuple[int, int]] = {}
-        if data:
-            try:
-                parsed = await loop.run_in_executor(
-                    None,
-                    lambda: parse_package_stats(data, diffs=want),
-                )
-            except Exception:
-                parsed = {}
+                tip = None
         async with lock:
-            if parsed:
-                store.upsert_chart_note_stats(song_id, parsed)
+            if tip is not None:
+                store.upsert_chart_note_stats(song_id, {diff: tip})
                 ok += 1
             else:
                 failed += 1
@@ -226,7 +251,7 @@ async def ensure_song_stats(
             if asyncio.iscoroutine(maybe):
                 await maybe
 
-    await asyncio.gather(*(one(song, want) for song, want in todo))
+    await asyncio.gather(*(one(song_id, diff) for song_id, diff in todo))
     return ok, failed
 
 
@@ -269,6 +294,18 @@ def cache_coverage(
     return ready, total, total - ready
 
 
+def missing_chart_count(
+    store: BuddyStore,
+    needed: dict[int, set[int]],
+) -> int:
+    """How many B/M/H charts still need a fetch."""
+    missing = 0
+    for song_id, want in needed.items():
+        cached = store.get_chart_note_stats(song_id)
+        missing += sum(1 for diff in want if diff not in cached)
+    return missing
+
+
 async def warm_chart_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
@@ -276,7 +313,7 @@ async def warm_chart_stats(
     level: int | None = None,
     progress: ProgressCb | None = None,
 ) -> CollectMeta:
-    """Download missing packages into SQLite cache for one level or the whole catalog."""
+    """Prefetch missing note JSON headers into SQLite for one level or the whole catalog."""
     songs = await rbdx.fetch_catalog("custom")
     needed = catalog_needed_diffs(songs, level)
     if not needed:
@@ -299,10 +336,11 @@ async def warm_chart_stats(
 async def collect_level_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
-    level: int,
+    level: int | None = None,
     *,
     progress: ProgressCb | None = None,
 ) -> tuple[list[ChartStatRow], CollectMeta]:
+    """Collect chart stats for one integer level, or every published chart when level is None."""
     songs = await rbdx.fetch_catalog("custom")
     pairs = matching_level_charts(songs, level)
     if not pairs:

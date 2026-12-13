@@ -22,6 +22,9 @@ from lifebuddy.chart_stats import (
     cache_coverage,
     catalog_needed_diffs,
     matching_level_charts,
+    missing_chart_count,
+    note_json_url_for,
+    parse_note_json_header,
     parse_package_stats,
 )
 from lifebuddy.store import BuddyStore
@@ -53,9 +56,14 @@ class ParseArgsTests(unittest.TestCase):
         metric, level, err = parse_rank_args(["物量", "12"])
         self.assertEqual((metric, level, err), ("note", 12, None))
 
+    def test_all_charts_without_level(self):
+        metric, level, err = parse_rank_args(["note"])
+        self.assertEqual((metric, level, err), ("note", None, None))
+        metric, level, err = parse_rank_args(["density"])
+        self.assertEqual((metric, level, err), ("density", None, None))
+
     def test_bad_args(self):
         self.assertIsNotNone(parse_rank_args([])[2])
-        self.assertIsNotNone(parse_rank_args(["note"])[2])
         self.assertIsNotNone(parse_rank_args(["note", "x"])[2])
 
 
@@ -68,6 +76,17 @@ class MatchingTests(unittest.TestCase):
         ]
         pairs = matching_level_charts(songs, 13)
         self.assertEqual([(int(s["id"]), d) for s, d in pairs], [(1, 2), (2, 0), (2, 1)])
+
+    def test_matches_all_charts(self):
+        songs = [
+            {"id": 1, "level": [11, 12, 13]},
+            {"id": 2, "level": [13, 13]},
+        ]
+        pairs = matching_level_charts(songs, None)
+        self.assertEqual(
+            [(int(s["id"]), d) for s, d in pairs],
+            [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)],
+        )
 
     def test_catalog_needed_all_and_level(self):
         songs = [
@@ -101,6 +120,11 @@ class RankingFormatTests(unittest.TestCase):
         self.assertIn("500", lines[0])
         self.assertTrue(lines[1].startswith("2. 密"))
 
+    def test_top_note_all(self):
+        text = format_ranking("top", "note", None, self._rows())
+        self.assertIn("全曲 note 最多 Top 10", text)
+        self.assertTrue(text.splitlines()[1].startswith("1. 多"))
+
     def test_bottom_density(self):
         text = format_ranking("bottom", "density", 12, self._rows())
         self.assertIn("density 最低", text)
@@ -112,7 +136,45 @@ class RankingFormatTests(unittest.TestCase):
         meta = CollectMeta(3, 3, 1, 0, 2)
         text = format_ranking("top", "note", 12, self._rows(), meta)
         self.assertIn("统计 3/3", text)
-        self.assertIn("本轮下载 1", text)
+        self.assertIn("本轮拉取 1", text)
+
+
+class NoteJsonParseTests(unittest.TestCase):
+    def test_header_matches_per_side_notes(self):
+        raw = (
+            b'{"header":1,"type":13,"startbpm":200,"length":124050,'
+            b'"numnotes":1284,"numbpmchanges":0,"notes":[{"starttime":0}]}'
+        )
+        self.assertEqual(parse_note_json_header(raw), (642, 124050))
+
+    def test_incomplete_header(self):
+        self.assertIsNone(parse_note_json_header(b'{"length":1000}'))
+        self.assertIsNone(parse_note_json_header(b""))
+
+    def test_url_and_missing_count(self):
+        rbdx = types.SimpleNamespace(
+            settings=types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+        )
+        self.assertEqual(
+            note_json_url_for(500101000, 2, rbdx),
+            "https://chilundui.com/data/rbdx/level/raw/500101000/note_har.json",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "m.db")
+            store.upsert_chart_note_stats(1, {2: (1, 1)})
+            needed = {1: {0, 1, 2}, 2: {2}}
+            self.assertEqual(missing_chart_count(store, needed), 3)
+            store.close()
+
+    def test_live_json_matches_package(self):
+        har = Path("/tmp/har.json")
+        pkg = Path("/tmp/pkg.rb")
+        if not har.is_file() or not pkg.is_file():
+            raise unittest.SkipTest("sample note_har.json / pkg.rb missing")
+        tip = parse_note_json_header(har.read_bytes()[:2048])
+        self.assertEqual(tip, (642, 124050))
+        stats = parse_package_stats(pkg.read_bytes(), diffs={2})
+        self.assertEqual(stats[2], tip)
 
 
 class PackageParseTests(unittest.TestCase):
@@ -195,6 +257,42 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("2. 少 (H13)  100", ranking)
             store.close()
 
+    async def test_all_charts_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "a.db")
+            store.upsert_chart_note_stats(1, {0: (50, 60000), 1: (200, 60000), 2: (900, 60000)})
+            store.upsert_chart_note_stats(2, {2: (100, 60000)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [
+                        {
+                            "id": 1,
+                            "name": "多",
+                            "Charter": "A",
+                            "level": [10, 11, 13],
+                            "levelLabels": ["10", "11", "13"],
+                        },
+                        {
+                            "id": 2,
+                            "name": "少",
+                            "Charter": "B",
+                            "level": [0, 0, 12],
+                            "levelLabels": ["", "", "12"],
+                        },
+                    ]
+
+            event = Event("/top note")
+            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["note"])]
+            self.assertEqual(texts, [])
+            ranking = event.sent[-1]
+            self.assertIn("全曲 note 最多", ranking)
+            self.assertIn("1. 多 (H13)  900", ranking)
+            self.assertIn("2. 多 (M11)  200", ranking)
+            store.close()
+
     async def test_yield_fallback_without_send(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = BuddyStore(Path(tmp) / "t.db")
@@ -260,7 +358,7 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
     def test_format_warm_result(self):
         text = format_warm_result(CollectMeta(9, 3, 2, 0, 1), level=None)
         self.assertIn("全部已发布谱", text)
-        self.assertIn("本轮下载 2", text)
+        self.assertIn("本轮拉取 2", text)
 
 
 if __name__ == "__main__":

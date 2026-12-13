@@ -30,9 +30,9 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rb who <昵称/QQ/@>` | 反查 QQ 再看别人绑的号 |
 | `/rb unbind` | 管理员解绑 |
 | `/pack` | 组内群看接下来 4 个包；管理员用 `/pack add`、`/pack song` 录入，`/pack done` 标成已发 |
-| `/top note <等级>` / `/top density <等级>` | 已发布谱该等级物量 / 密度最高的 10 首（有缓存秒出；没有则下谱包并报进度） |
-| `/bottom note <等级>` / `/bottom density <等级>` | 该等级物量 / 密度最低的 10 首（与 /top 共用缓存） |
-| `/top warm` / `/top warm <等级>` | 预热全部或某等级物量缓存；`/top cache` 看进度 |
+| `/top note [等级]` / `/top density [等级]` | 已发布谱物量 / 密度最高的 10 首；不写等级=全曲（有缓存秒出；没有则拉 note JSON） |
+| `/bottom note [等级]` / `/bottom density [等级]` | 物量 / 密度最低的 10 首；不写等级=全曲（与 /top 共用缓存） |
+| `/top warm` / `/top warm <等级>` | 预热全部或某等级物量缓存（读 note JSON 文件头，不下谱包）；`/top cache` 看进度 |
 | `/advice` | 审核列表（带编号；管理页 `advice_group_ids` 开群） |
 | `/advice 未评` | 只列出自己还没写评的谱；编号与完整列表一致 |
 | `/advice <编号或SongID> [0\|1] [正文]` | 写评（1/ok 可空，默认 ok.；0/ng 必须写评） |
