@@ -25,7 +25,8 @@ USAGE = (
     "/top warm  预热全部已发布谱的物量缓存（可 /top warm <等级>）\n"
     "/top cache  看缓存进度\n"
     "等级按 B/M/H 整数级匹配，例如 13 含 13.0～13.x\n"
-    "物量按单边 note 数；重复查走缓存，warm 完后秒出"
+    "物量按单边 note 数；note 为 1 的空谱不列入结果\n"
+    "重复查走缓存，warm 完后秒出"
 )
 
 _METRIC_ALIASES = {

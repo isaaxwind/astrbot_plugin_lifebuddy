@@ -17,6 +17,8 @@ from .store import BuddyStore
 
 DIFF_LABELS = ("B", "M", "H")
 DIFF_ENTRIES = ("note_bas", "note_med", "note_har")
+# Placeholder charts on chilundui expose a single-side note count of 1.
+EMPTY_CHART_NOTES = 1
 _FETCH_CONCURRENCY = 40
 _JSON_TIMEOUT = 20
 _JSON_HEADER_LIMIT = 8192
@@ -367,6 +369,8 @@ async def collect_level_stats(
         if not tip:
             continue
         notes, end_ms = tip
+        if notes <= EMPTY_CHART_NOTES:
+            continue
         rows.append(
             ChartStatRow(
                 song_id=song_id,
