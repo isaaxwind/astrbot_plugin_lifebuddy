@@ -20,7 +20,6 @@ from .identity import (
     sender_qq,
 )
 from .lists import require_account, short_api_error
-from .pack import handle_pack
 from .rbdx import RbdxAPI, catalog_kind_label, hide_charter, parse_catalog_kind
 from .settings import Settings
 from .store import BuddyStore
@@ -59,8 +58,7 @@ def _rb_help(event: AstrMessageEvent, runtime: RbRuntime) -> str:
         "/rb chart <曲名或SongID> [B/M/H/SP]  谱面图片\n"
         "/rb alias list\n"
         "/rb alias add <别名> <SongID或图片URL>\n"
-        "/rb alias del <别名>  （仅管理员）\n"
-        "/rb pack  接下来 4 个包"
+        "/rb alias del <别名>  （仅管理员）"
     )
 
 
@@ -83,11 +81,6 @@ async def handle_rb(event: AstrMessageEvent, runtime: RbRuntime):
 
     action = args[0].lower()
     rest = args[1:]
-
-    if action == "pack":
-        async for result in handle_pack(event, runtime, rest):
-            yield result
-        return
 
     if (
         deny_public_extras(event, runtime.settings, runtime.context)
