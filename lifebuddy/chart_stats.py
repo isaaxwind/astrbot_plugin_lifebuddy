@@ -5,6 +5,7 @@ import io
 import plistlib
 import struct
 import zipfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,8 +16,9 @@ from .store import BuddyStore
 
 DIFF_LABELS = ("B", "M", "H")
 DIFF_ENTRIES = ("note_bas", "note_med", "note_har")
-_FETCH_CONCURRENCY = 8
-_PACKAGE_TIMEOUT = 90
+_FETCH_CONCURRENCY = 20
+_PACKAGE_TIMEOUT = 45
+ProgressCb = Callable[[int, int], Awaitable[None] | None]
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,15 @@ class ChartStatRow:
         if 0 <= self.diff < len(DIFF_LABELS):
             return DIFF_LABELS[self.diff]
         return "?"
+
+
+@dataclass(frozen=True)
+class CollectMeta:
+    matched_charts: int
+    unique_songs: int
+    downloaded: int
+    failed: int
+    from_cache: int
 
 
 def _level_text(song: dict[str, Any], diff: int, level: int) -> str:
@@ -70,7 +81,11 @@ def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple
     return out
 
 
-def parse_package_stats(data: bytes) -> dict[int, tuple[int, int]]:
+def parse_package_stats(
+    data: bytes,
+    *,
+    diffs: set[int] | None = None,
+) -> dict[int, tuple[int, int]]:
     """Decrypt a .rb package and return {diff: (per_side_notes, end_ms)}."""
     from .rb_cipher import BFCodec, chart_keys
 
@@ -94,9 +109,10 @@ def parse_package_stats(data: bytes) -> dict[int, tuple[int, int]]:
 
     codec = BFCodec(key)
     names = set(archive.namelist())
+    want = diffs if diffs is not None else {0, 1, 2}
     out: dict[int, tuple[int, int]] = {}
     for diff, entry in enumerate(DIFF_ENTRIES):
-        if entry not in names:
+        if diff not in want or entry not in names:
             continue
         raw = codec.decipher(archive.read(entry))
         if len(raw) < 32 or not raw.startswith(b"RBFF"):
@@ -127,7 +143,7 @@ async def _download_package(rbdx: RbdxAPI, url: str) -> bytes:
     if not url:
         return b""
     session = await rbdx._session_get()
-    timeout = aiohttp.ClientTimeout(total=_PACKAGE_TIMEOUT, sock_connect=15)
+    timeout = aiohttp.ClientTimeout(total=_PACKAGE_TIMEOUT, sock_connect=10)
     async with session.get(
         url,
         headers=rbdx._http_headers(accept="*/*"),
@@ -144,9 +160,11 @@ async def ensure_song_stats(
     rbdx: RbdxAPI,
     songs: list[dict[str, Any]],
     needed_diffs: dict[int, set[int]],
-) -> None:
-    """Fetch and cache missing chart stats for song_id -> diffs."""
-    todo: list[dict[str, Any]] = []
+    *,
+    progress: ProgressCb | None = None,
+) -> tuple[int, int]:
+    """Fetch and cache missing chart stats. Returns (downloaded_ok, failed)."""
+    todo: list[tuple[dict[str, Any], set[int]]] = []
     for song in songs:
         try:
             song_id = int(song.get("id") or 0)
@@ -158,45 +176,71 @@ async def ensure_song_stats(
         cached = store.get_chart_note_stats(song_id)
         if want.issubset(cached.keys()):
             continue
-        todo.append(song)
+        todo.append((song, want))
     if not todo:
-        return
+        return 0, 0
 
     sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
     loop = asyncio.get_running_loop()
+    total = len(todo)
+    finished = 0
+    ok = 0
+    failed = 0
+    lock = asyncio.Lock()
 
-    async def one(song: dict[str, Any]) -> None:
+    async def one(song: dict[str, Any], want: set[int]) -> None:
+        nonlocal finished, ok, failed
         try:
             song_id = int(song.get("id") or 0)
         except (TypeError, ValueError):
+            async with lock:
+                finished += 1
+                failed += 1
             return
         url = package_url_for(song, rbdx)
+        data = b""
         async with sem:
             try:
                 data = await _download_package(rbdx, url)
             except Exception:
-                return
-        if not data:
-            return
-        try:
-            parsed = await loop.run_in_executor(None, parse_package_stats, data)
-        except Exception:
-            return
-        if parsed:
-            store.upsert_chart_note_stats(song_id, parsed)
+                data = b""
+        parsed: dict[int, tuple[int, int]] = {}
+        if data:
+            try:
+                parsed = await loop.run_in_executor(
+                    None,
+                    lambda: parse_package_stats(data, diffs=want),
+                )
+            except Exception:
+                parsed = {}
+        async with lock:
+            if parsed:
+                store.upsert_chart_note_stats(song_id, parsed)
+                ok += 1
+            else:
+                failed += 1
+            finished += 1
+            current = finished
+        if progress is not None and (current == total or current % 25 == 0):
+            maybe = progress(current, total)
+            if asyncio.iscoroutine(maybe):
+                await maybe
 
-    await asyncio.gather(*(one(song) for song in todo))
+    await asyncio.gather(*(one(song, want) for song, want in todo))
+    return ok, failed
 
 
 async def collect_level_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
     level: int,
-) -> list[ChartStatRow]:
+    *,
+    progress: ProgressCb | None = None,
+) -> tuple[list[ChartStatRow], CollectMeta]:
     songs = await rbdx.fetch_catalog("custom")
     pairs = matching_level_charts(songs, level)
     if not pairs:
-        return []
+        return [], CollectMeta(0, 0, 0, 0, 0)
 
     by_id = {int(song["id"]): song for song, _diff in pairs if song.get("id")}
     needed: dict[int, set[int]] = {}
@@ -207,7 +251,16 @@ async def collect_level_stats(
             continue
         needed.setdefault(song_id, set()).add(diff)
 
-    await ensure_song_stats(store, rbdx, list(by_id.values()), needed)
+    missing = 0
+    for song_id, want in needed.items():
+        cached = store.get_chart_note_stats(song_id)
+        if not want.issubset(cached.keys()):
+            missing += 1
+    from_cache = len(needed) - missing
+
+    downloaded, failed = await ensure_song_stats(
+        store, rbdx, list(by_id.values()), needed, progress=progress
+    )
 
     rows: list[ChartStatRow] = []
     for song, diff in pairs:
@@ -233,4 +286,11 @@ async def collect_level_stats(
                 end_ms=end_ms,
             )
         )
-    return rows
+    meta = CollectMeta(
+        matched_charts=len(pairs),
+        unique_songs=len(needed),
+        downloaded=downloaded,
+        failed=failed,
+        from_cache=from_cache,
+    )
+    return rows, meta

@@ -18,6 +18,7 @@ except ImportError:
 
 from lifebuddy.chart_stats import (
     ChartStatRow,
+    CollectMeta,
     matching_level_charts,
     parse_package_stats,
 )
@@ -29,12 +30,16 @@ class Event:
     def __init__(self, message: str, gid: str = "room"):
         self.message_str = message
         self.gid = gid
+        self.sent: list[str] = []
 
     def get_group_id(self):
         return self.gid
 
     def plain_result(self, text):
         return text
+
+    async def send(self, text):
+        self.sent.append(text)
 
 
 class ParseArgsTests(unittest.TestCase):
@@ -82,10 +87,15 @@ class RankingFormatTests(unittest.TestCase):
     def test_bottom_density(self):
         text = format_ranking("bottom", "density", 12, self._rows())
         self.assertIn("density 最低", text)
-        # 少: 100/100=1.0, 多: 500/100=5.0, 密: 200/20=10.0
         first = text.splitlines()[1]
         self.assertTrue(first.startswith("1. 少"))
         self.assertIn("1.00/s", first)
+
+    def test_meta_footer(self):
+        meta = CollectMeta(3, 3, 1, 0, 2)
+        text = format_ranking("top", "note", 12, self._rows(), meta)
+        self.assertIn("统计 3/3", text)
+        self.assertIn("本轮下载 1", text)
 
 
 class PackageParseTests(unittest.TestCase):
@@ -103,6 +113,11 @@ class PackageParseTests(unittest.TestCase):
         self.assertEqual(notes, 643)
         self.assertEqual(end_ms, 120000)
         self.assertAlmostEqual(notes / (end_ms / 1000), 5.3583, places=3)
+
+    def test_parse_only_requested_diff(self):
+        stats = parse_package_stats(self.data, diffs={2})
+        self.assertEqual(set(stats), {2})
+        self.assertEqual(stats[2][0], 643)
 
 
 class StoreCacheTests(unittest.TestCase):
@@ -125,7 +140,7 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/top note", texts[0])
             store.close()
 
-    async def test_emits_querying_then_result(self):
+    async def test_emits_querying_then_result_via_send(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = BuddyStore(Path(tmp) / "t.db")
             store.upsert_chart_note_stats(1, {2: (900, 60000)})
@@ -145,10 +160,37 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             rbdx = FakeRbdx()
             event = Event("/top note 13")
             texts = [item async for item in handle_top(event, store, rbdx, ["note", "13"])]
-            self.assertEqual(rbdx.kinds, ["custom"])
-            self.assertEqual(texts[0], "正在查询")
+            self.assertEqual(rbdx.kinds.count("custom"), 2)
+            self.assertEqual(texts, [])
+            self.assertTrue(any("已缓存" in msg or "正在查询" in msg for msg in event.sent))
+            ranking = event.sent[-1]
+            self.assertIn("1. 多 (H13)  900", ranking)
+            self.assertIn("2. 少 (H13)  100", ranking)
+            store.close()
+
+    async def test_yield_fallback_without_send(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "t.db")
+            store.upsert_chart_note_stats(1, {2: (900, 60000)})
+            store.upsert_chart_note_stats(2, {2: (100, 60000)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [
+                        {"id": 1, "name": "多", "Charter": "A", "level": [0, 0, 13], "levelLabels": ["", "", "13"]},
+                        {"id": 2, "name": "少", "Charter": "B", "level": [0, 0, 13], "levelLabels": ["", "", "13"]},
+                    ]
+
+            event = types.SimpleNamespace(
+                message_str="/top note 13",
+                plain_result=lambda text: text,
+            )
+            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["note", "13"])]
+            self.assertGreaterEqual(len(texts), 2)
+            self.assertIn("正在查询", texts[0])
             self.assertIn("1. 多 (H13)  900", texts[1])
-            self.assertIn("2. 少 (H13)  100", texts[1])
             store.close()
 
 
