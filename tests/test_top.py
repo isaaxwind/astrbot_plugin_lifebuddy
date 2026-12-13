@@ -22,6 +22,9 @@ from lifebuddy.chart_stats import (
     cache_coverage,
     catalog_needed_diffs,
     matching_level_charts,
+    missing_chart_count,
+    note_json_url_for,
+    parse_note_json_header,
     parse_package_stats,
 )
 from lifebuddy.store import BuddyStore
@@ -112,7 +115,45 @@ class RankingFormatTests(unittest.TestCase):
         meta = CollectMeta(3, 3, 1, 0, 2)
         text = format_ranking("top", "note", 12, self._rows(), meta)
         self.assertIn("统计 3/3", text)
-        self.assertIn("本轮下载 1", text)
+        self.assertIn("本轮拉取 1", text)
+
+
+class NoteJsonParseTests(unittest.TestCase):
+    def test_header_matches_per_side_notes(self):
+        raw = (
+            b'{"header":1,"type":13,"startbpm":200,"length":124050,'
+            b'"numnotes":1284,"numbpmchanges":0,"notes":[{"starttime":0}]}'
+        )
+        self.assertEqual(parse_note_json_header(raw), (642, 124050))
+
+    def test_incomplete_header(self):
+        self.assertIsNone(parse_note_json_header(b'{"length":1000}'))
+        self.assertIsNone(parse_note_json_header(b""))
+
+    def test_url_and_missing_count(self):
+        rbdx = types.SimpleNamespace(
+            settings=types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+        )
+        self.assertEqual(
+            note_json_url_for(500101000, 2, rbdx),
+            "https://chilundui.com/data/rbdx/level/raw/500101000/note_har.json",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "m.db")
+            store.upsert_chart_note_stats(1, {2: (1, 1)})
+            needed = {1: {0, 1, 2}, 2: {2}}
+            self.assertEqual(missing_chart_count(store, needed), 3)
+            store.close()
+
+    def test_live_json_matches_package(self):
+        har = Path("/tmp/har.json")
+        pkg = Path("/tmp/pkg.rb")
+        if not har.is_file() or not pkg.is_file():
+            raise unittest.SkipTest("sample note_har.json / pkg.rb missing")
+        tip = parse_note_json_header(har.read_bytes()[:2048])
+        self.assertEqual(tip, (642, 124050))
+        stats = parse_package_stats(pkg.read_bytes(), diffs={2})
+        self.assertEqual(stats[2], tip)
 
 
 class PackageParseTests(unittest.TestCase):
@@ -260,7 +301,7 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
     def test_format_warm_result(self):
         text = format_warm_result(CollectMeta(9, 3, 2, 0, 1), level=None)
         self.assertIn("全部已发布谱", text)
-        self.assertIn("本轮下载 2", text)
+        self.assertIn("本轮拉取 2", text)
 
 
 if __name__ == "__main__":

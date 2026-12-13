@@ -10,6 +10,7 @@ from .chart_stats import (
     cache_coverage,
     catalog_needed_diffs,
     collect_level_stats,
+    missing_chart_count,
     warm_chart_stats,
 )
 from .rbdx import RbdxAPI
@@ -113,7 +114,7 @@ def format_ranking(
     if meta is not None:
         lines.append(
             f"（统计 {len(rows)}/{meta.matched_charts} 张谱；"
-            f"本轮下载 {meta.downloaded}，失败 {meta.failed}，缓存命中 {meta.from_cache}）"
+            f"本轮拉取 {meta.downloaded}，失败 {meta.failed}，缓存命中 {meta.from_cache}）"
         )
     return "\n".join(lines)
 
@@ -125,7 +126,7 @@ def format_warm_result(meta: CollectMeta, *, level: int | None) -> str:
     lines = [
         f"预热完成：{scope}",
         f"歌曲 {meta.unique_songs} 首 / 谱面 {meta.matched_charts} 张",
-        f"本轮下载 {meta.downloaded}，失败 {meta.failed}，开始前已缓存 {meta.from_cache}",
+        f"本轮拉取 {meta.downloaded}，失败 {meta.failed}，开始前已缓存 {meta.from_cache}",
     ]
     if meta.failed:
         lines.append("失败的下次 /top warm 会重试；已成功的会留在缓存")
@@ -151,13 +152,14 @@ async def _reply(event: AstrMessageEvent, text: str):
         yield event.plain_result(text)
 
 
-async def _missing_package_count(
+async def _missing_fetch_count(
     store: BuddyStore, rbdx: RbdxAPI, level: int
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
+    """Return (missing_charts, ready_songs, total_songs)."""
     songs = await rbdx.fetch_catalog("custom")
     needed = catalog_needed_diffs(songs, level)
-    ready, total, missing = cache_coverage(store, needed)
-    return missing, total
+    ready, total, _missing_songs = cache_coverage(store, needed)
+    return missing_chart_count(store, needed), ready, total
 
 
 async def _handle_cache_status(
@@ -220,9 +222,10 @@ async def _handle_warm(
             yield item
         return
 
+    charts_missing = missing_chart_count(store, needed)
     status = (
-        f"开始预热{scope}：还需下载 {missing}/{total} 个谱包"
-        f"（会报进度，中断后已下到的会保留）"
+        f"开始预热{scope}：还需拉取 {charts_missing} 张谱的物量 JSON"
+        f"（{missing}/{total} 首歌未齐；只读文件头，不下载谱包）"
     )
     if not await _safe_send(event, status):
         yield event.plain_result(status)
@@ -245,7 +248,7 @@ async def _handle_warm(
             if not await _safe_send(event, text):
                 yield event.plain_result(text)
         except asyncio.CancelledError:
-            await _safe_send(event, "预热被中断，已下到的会留在缓存，再 /top warm 继续")
+            await _safe_send(event, "预热被中断，已拉到的会留在缓存，再 /top warm 继续")
             raise
         except Exception:
             if not await _safe_send(event, "预热失败，稍后再试"):
@@ -267,7 +270,7 @@ async def _handle_rank(
     assert metric is not None and level is not None
 
     try:
-        missing, total = await _missing_package_count(store, rbdx, level)
+        missing, _ready, total = await _missing_fetch_count(store, rbdx, level)
     except Exception:
         missing, total = -1, 0
 
@@ -275,8 +278,8 @@ async def _handle_rank(
         status = f"正在查询（{total} 首已缓存）"
     elif missing > 0:
         status = (
-            f"正在查询：该等级约 {total} 首，还需下载 {missing} 个谱包"
-            f"（首次较慢，会报进度；也可用 /top warm {level} 先预热）"
+            f"正在查询：该等级约 {total} 首，还需拉取 {missing} 张物量 JSON"
+            f"（只读文件头；也可用 /top warm {level} 先预热）"
         )
     else:
         status = "正在查询"
@@ -301,7 +304,7 @@ async def _handle_rank(
         if not await _safe_send(event, text):
             yield event.plain_result(text)
     except asyncio.CancelledError:
-        await _safe_send(event, "查询被中断，已下到的会留在缓存里，再打一次即可继续")
+        await _safe_send(event, "查询被中断，已拉到的会留在缓存里，再打一次即可继续")
         raise
     except Exception:
         if not await _safe_send(event, "查询失败，稍后再试"):
