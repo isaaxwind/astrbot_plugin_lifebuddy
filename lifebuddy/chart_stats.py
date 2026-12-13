@@ -72,8 +72,7 @@ def matching_level_charts(songs: list[dict[str, Any]], level: int) -> list[tuple
 
 def parse_package_stats(data: bytes) -> dict[int, tuple[int, int]]:
     """Decrypt a .rb package and return {diff: (per_side_notes, end_ms)}."""
-    from dade.common.bfcodec import BFCodec
-    from dade.rbplus.cipher import chart_keys
+    from .rb_cipher import BFCodec, chart_keys
 
     archive = zipfile.ZipFile(io.BytesIO(data))
     try:
