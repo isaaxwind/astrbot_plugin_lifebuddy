@@ -28,7 +28,14 @@ from lifebuddy.chart_stats import (
     parse_package_stats,
 )
 from lifebuddy.store import BuddyStore
-from lifebuddy.top_cmd import format_ranking, format_warm_result, handle_top, parse_rank_args, parse_warm_args
+from lifebuddy.top_cmd import (
+    format_ranking,
+    format_warm_result,
+    handle_bottom,
+    handle_top,
+    parse_rank_args,
+    parse_warm_args,
+)
 
 
 class Event:
@@ -291,6 +298,32 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("全曲 note 最多", ranking)
             self.assertIn("1. 多 (H13)  900", ranking)
             self.assertIn("2. 多 (M11)  200", ranking)
+            store.close()
+
+    async def test_skips_placeholder_note_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BuddyStore(Path(tmp) / "e.db")
+            store.upsert_chart_note_stats(1, {2: (1, 60000)})
+            store.upsert_chart_note_stats(2, {2: (80, 60000)})
+            store.upsert_chart_note_stats(3, {2: (120, 60000)})
+
+            class FakeRbdx:
+                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
+
+                async def fetch_catalog(self, kind, force=False):
+                    return [
+                        {"id": 1, "name": "空", "Charter": "A", "level": [0, 0, 12], "levelLabels": ["", "", "12"]},
+                        {"id": 2, "name": "少", "Charter": "B", "level": [0, 0, 12], "levelLabels": ["", "", "12"]},
+                        {"id": 3, "name": "多", "Charter": "C", "level": [0, 0, 12], "levelLabels": ["", "", "12"]},
+                    ]
+
+            event = Event("/bottom note 12")
+            texts = [item async for item in handle_bottom(event, store, FakeRbdx(), ["note", "12"])]
+            self.assertEqual(texts, [])
+            ranking = event.sent[-1]
+            self.assertNotIn("空", ranking)
+            self.assertIn("1. 少 (H12)  80", ranking)
+            self.assertIn("2. 多 (H12)  120", ranking)
             store.close()
 
     async def test_yield_fallback_without_send(self):
