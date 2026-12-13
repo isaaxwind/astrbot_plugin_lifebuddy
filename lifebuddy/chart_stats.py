@@ -246,7 +246,7 @@ async def ensure_song_stats(
                 failed += 1
             finished += 1
             current = finished
-        if progress is not None and (current == total or current % 25 == 0):
+        if progress is not None and (current == total or current % 1000 == 0):
             maybe = progress(current, total)
             if asyncio.iscoroutine(maybe):
                 await maybe
