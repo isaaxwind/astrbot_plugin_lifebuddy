@@ -9,7 +9,7 @@ OVERVIEW = (
     "生活好基友\n"
     "/help <指令>  看某一条的用法\n"
     "\n"
-    "/ask  /rbdx  /recommend  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
+    "/ask  /rbdx  /recommend  /pack  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
     "来首XXX  XXX是什么歌"
 )
 
@@ -58,6 +58,15 @@ TOPICS: dict[str, str] = {
         "/recommend all exact\n"
         "要在管理页填 wip_group_ids，且本群要能看内测谱"
     ),
+    "pack": (
+        "/pack  接下来 4 个包\n"
+        "/pack <序号>  看曲目\n"
+        "/pack add <包名>  管理员，加在队尾\n"
+        "/pack song <序号> <等级> <做谱人> <曲名>\n"
+        "/pack done <序号>  管理员，这个包发出去了\n"
+        "/pack help  排包的全部用法\n"
+        "只在组内群看；录入只有管理员能做"
+    ),
     "rb": (
         "/rb bind  群里不能绑，请私聊机器人\n"
         "/rb who  看自己绑的号\n"
@@ -71,9 +80,7 @@ TOPICS: dict[str, str] = {
         "  关键词可用 * ? 通配，或 /正则/\n"
         "/rb alias list\n"
         "/rb alias add <别名> <SongID或图片URL>\n"
-        "/rb alias del <别名>  仅管理员\n"
-        "/rb pack  接下来 4 个包\n"
-        "/rb pack <序号>  看曲目"
+        "/rb alias del <别名>  仅管理员"
     ),
     "rb_admin": (
         "/rb bind <用户ID或用户名>  管理群可直接绑，一对一不能自己换\n"
@@ -89,9 +96,7 @@ TOPICS: dict[str, str] = {
         "  关键词可用 * ? 通配，或 /正则/\n"
         "/rb alias list\n"
         "/rb alias add <别名> <SongID或图片URL>\n"
-        "/rb alias del <别名>  仅管理员\n"
-        "/rb pack  接下来的包；管理员可 /rb pack add、/rb pack song\n"
-        "/rb pack help  排包的全部用法"
+        "/rb alias del <别名>  仅管理员"
     ),
     "rb_private": (
         "/rb bind <用户ID或用户名> <密码>  一对一，绑过不能自己换\n"
@@ -100,9 +105,7 @@ TOPICS: dict[str, str] = {
         "/rb recent  最近一局，带到分钟（也可 /rb r）\n"
         "/rb chart <曲名或SongID> [B/M/H/SP]  谱面图片（默认 H）\n"
         "/rb song <关键词>  只搜自制谱\n"
-        "  关键词可用 * ? 通配，或 /正则/\n"
-        "/rb pack  接下来 4 个包\n"
-        "/rb pack help  排包的全部用法"
+        "  关键词可用 * ? 通配，或 /正则/"
     ),
     "rb_public": (
         "/rb bind  群里不能绑，请私聊机器人\n"
@@ -187,6 +190,8 @@ ALIASES = {
     "rbdx": "rbdx",
     "recommend": "recommend",
     "散包": "recommend",
+    "pack": "pack",
+    "排包": "pack",
     "rb": "rb",
     "bind": "rb",
     "绑号": "rb",

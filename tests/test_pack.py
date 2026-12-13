@@ -57,7 +57,7 @@ class PackTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def command(self, message: str, *, gid: str = "room", role: str = "member"):
-        args = message.split()[2:]
+        args = message.split()[1:]
         event = Event(message, gid=gid, role=role)
         return [item async for item in handle_pack(event, self.runtime, args)]
 
@@ -65,32 +65,32 @@ class PackTests(unittest.IsolatedAsyncioTestCase):
         for name in ("大展望", "猫又包", "ESTI包", "散包", "NOSTALGIA包"):
             self.store.add_pack(name)
         self.store.add_pack_song(1, "pray nightly", "12", "Dora")
-        text = (await self.command("/rb pack"))[0]
+        text = (await self.command("/pack"))[0]
         self.assertTrue(text.startswith("接下来 4 个包"))
         self.assertIn("1. 大展望  1首", text)
         self.assertIn("4. 散包  0首", text)
         self.assertNotIn("NOSTALGIA包", text)
-        detail = (await self.command("/rb pack 1"))[0]
+        detail = (await self.command("/pack 1"))[0]
         self.assertIn("pray nightly  12  Dora", detail)
-        self.assertEqual(await self.command("/rb pack 5"), ["只能看接下来 4 个。/rb pack"])
-        self.assertEqual(await self.command("/rb pack add 隐藏包"), ["只有管理员能改排包"])
+        self.assertEqual(await self.command("/pack 5"), ["只能看接下来 4 个。/pack"])
+        self.assertEqual(await self.command("/pack add 隐藏包"), ["只有管理员能改排包"])
 
     async def test_admin_adds_song_with_spaces_and_releases_pack(self):
-        added = (await self.command("/rb pack add 大展望！", role="admin"))[0]
+        added = (await self.command("/pack add 大展望！", role="admin"))[0]
         self.assertEqual(added, "已加 1. 大展望！")
         song = (
-            await self.command("/rb pack song 1 12 Dora WORLD COLOR", role="admin")
+            await self.command("/pack song 1 12 Dora WORLD COLOR", role="admin")
         )[0]
         self.assertIn("WORLD COLOR  12  Dora", song)
         for name in ("猫又包", "ESTI包", "散包", "NOSTALGIA包"):
             self.store.add_pack(name)
-        preview = (await self.command("/rb pack"))[0]
+        preview = (await self.command("/pack"))[0]
         self.assertNotIn("NOSTALGIA包", preview)
         self.assertEqual(
-            (await self.command("/rb pack done 1", role="admin"))[0],
+            (await self.command("/pack done 1", role="admin"))[0],
             "已发 1. 大展望！",
         )
-        after = (await self.command("/rb pack"))[0]
+        after = (await self.command("/pack"))[0]
         self.assertIn("1. 猫又包", after)
         self.assertIn("4. NOSTALGIA包", after)
         self.assertNotIn("大展望", after)
@@ -98,15 +98,15 @@ class PackTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_can_list_and_reorder_the_whole_queue(self):
         self.store.add_pack("先发")
         self.store.add_pack("后发")
-        whole = (await self.command("/rb pack all", role="admin"))[0]
+        whole = (await self.command("/pack all", role="admin"))[0]
         self.assertTrue(whole.startswith("排包 2 个"))
-        self.assertEqual(await self.command("/rb pack all"), ["只有管理员能看全部"])
-        self.assertEqual((await self.command("/rb pack down 1", role="admin"))[0], "已挪到 2. 先发")
+        self.assertEqual(await self.command("/pack all"), ["只有管理员能看全部"])
+        self.assertEqual((await self.command("/pack down 1", role="admin"))[0], "已挪到 2. 先发")
         ordered = self.store.list_packs()
         self.assertEqual([pack.name for pack in ordered], ["后发", "先发"])
 
     async def test_closed_outside_the_group(self):
         self.store.add_pack("大展望")
-        self.assertEqual(await self.command("/rb pack", gid="outside"), ["排包只在组内群看"])
-        self.assertEqual(await self.command("/rb pack", gid=""), ["排包在组内群看"])
-        self.assertIn("大展望", (await self.command("/rb pack", gid="", role="admin"))[0])
+        self.assertEqual(await self.command("/pack", gid="outside"), ["排包只在组内群看"])
+        self.assertEqual(await self.command("/pack", gid=""), ["排包在组内群看"])
+        self.assertIn("大展望", (await self.command("/pack", gid="", role="admin"))[0])

@@ -23,6 +23,7 @@ from .lifebuddy.identity import (
 from .lifebuddy.image_cache import ImageCache
 from .lifebuddy.lists import NumberedCache
 from .lifebuddy.netease import NeteaseCloudMusicAPI
+from .lifebuddy.pack import handle_pack
 from .lifebuddy.rb_cmd import RbRuntime, handle_rb
 from .lifebuddy.rbdx import RbdxAPI
 from .lifebuddy.rbdx_cmd import handle_rbdx
@@ -108,6 +109,15 @@ class LifeBuddy(Star):
         if self._public_blocked(event):
             return
         async for result in handle_recommend(event, self.rbdx, self.settings):
+            yield result
+
+    @filter.command("pack")
+    async def pack(self, event: AstrMessageEvent):
+        """排包：/pack  /pack add  /pack song"""
+        stop_event(event)
+        parts = event.message_str.split()
+        args = parts[1:] if parts else []
+        async for result in handle_pack(event, self.rb_runtime, args):
             yield result
 
     @filter.command("nick")

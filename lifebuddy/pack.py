@@ -12,16 +12,16 @@ _LEVEL = re.compile(r"\d{1,2}(?:\.\d)?\+?")
 
 USAGE = (
     "排包\n"
-    "/rb pack  接下来 4 个包\n"
-    "/rb pack <序号>  看曲目\n"
-    "/rb pack add <包名>  管理员，加在队尾\n"
-    "/rb pack name <序号> <包名>  管理员改名\n"
-    "/rb pack del <序号>  管理员删除\n"
-    "/rb pack done <序号>  管理员，这个包发出去了\n"
-    "/rb pack up <序号>  /rb pack down <序号>  管理员调顺序\n"
-    "/rb pack song <序号> <等级> <做谱人> <曲名>\n"
+    "/pack  接下来 4 个包\n"
+    "/pack <序号>  看曲目\n"
+    "/pack add <包名>  管理员，加在队尾\n"
+    "/pack name <序号> <包名>  管理员改名\n"
+    "/pack del <序号>  管理员删除\n"
+    "/pack done <序号>  管理员，这个包发出去了\n"
+    "/pack up <序号>  /pack down <序号>  管理员调顺序\n"
+    "/pack song <序号> <等级> <做谱人> <曲名>\n"
     "  曲名可以有空格，做谱人是一个词\n"
-    "/rb pack song del <序号> <曲号>\n"
+    "/pack song del <序号> <曲号>\n"
     "序号是当前队列顺序"
 )
 
@@ -51,7 +51,7 @@ def _summary(packs: list[Pack], *, limit: int | None) -> str:
     lines = [title]
     for i, pack in enumerate(shown, 1):
         lines.append(f"{i}. {pack.name}  {len(pack.songs)}首")
-    lines.append("/rb pack <序号> 看曲目")
+    lines.append("/pack <序号> 看曲目")
     return "\n".join(lines)
 
 
@@ -107,10 +107,10 @@ async def handle_pack(event: AstrMessageEvent, runtime, args: list[str]):
 
     number = _index(head, len(packs))
     if number is None:
-        yield event.plain_result("序号对不上。先 /rb pack 看接下来的包" if packs else "还没有排包")
+        yield event.plain_result("序号对不上。先 /pack 看接下来的包" if packs else "还没有排包")
         return
     if not admin and number > NEXT_PACKS:
-        yield event.plain_result(f"只能看接下来 {NEXT_PACKS} 个。/rb pack")
+        yield event.plain_result(f"只能看接下来 {NEXT_PACKS} 个。/pack")
         return
     yield event.plain_result(_detail(number, packs[number - 1]))
 
@@ -119,7 +119,7 @@ async def _edit(event: AstrMessageEvent, store: BuddyStore, head: str, rest: lis
     if head in _ADD:
         name = " ".join(rest).strip()
         if not name:
-            yield event.plain_result("用法：/rb pack add <包名>")
+            yield event.plain_result("用法：/pack add <包名>")
             return
         pack = store.add_pack(name)
         index = len(store.list_packs())
@@ -128,11 +128,11 @@ async def _edit(event: AstrMessageEvent, store: BuddyStore, head: str, rest: lis
 
     if head in _UP or head in _DOWN:
         if len(rest) != 1:
-            yield event.plain_result("用法：/rb pack up <序号>")
+            yield event.plain_result("用法：/pack up <序号>")
             return
         number = _index(rest[0], len(packs))
         if number is None:
-            yield event.plain_result("序号对不上。先 /rb pack 看接下来的包")
+            yield event.plain_result("序号对不上。先 /pack 看接下来的包")
             return
         delta = -1 if head in _UP else 1
         if not 1 <= number + delta <= len(packs):
@@ -140,7 +140,7 @@ async def _edit(event: AstrMessageEvent, store: BuddyStore, head: str, rest: lis
             return
         moved = store.move_pack(number, delta)
         if moved is None:
-            yield event.plain_result("序号对不上。先 /rb pack 看接下来的包")
+            yield event.plain_result("序号对不上。先 /pack 看接下来的包")
             return
         yield event.plain_result(f"已挪到 {number + delta}. {moved.name}")
         return
@@ -155,14 +155,14 @@ async def _edit(event: AstrMessageEvent, store: BuddyStore, head: str, rest: lis
         return
     number = _index(rest[0], len(packs))
     if number is None:
-        yield event.plain_result("序号对不上。先 /rb pack 看接下来的包")
+        yield event.plain_result("序号对不上。先 /pack 看接下来的包")
         return
     pack = packs[number - 1]
 
     if head in _NAME:
         name = " ".join(rest[1:]).strip()
         if not name:
-            yield event.plain_result("用法：/rb pack name <序号> <包名>")
+            yield event.plain_result("用法：/pack name <序号> <包名>")
             return
         renamed = store.rename_pack(number, name)
         yield event.plain_result(f"已改名 {number}. {renamed.name if renamed else name}")
@@ -181,25 +181,25 @@ async def _edit(event: AstrMessageEvent, store: BuddyStore, head: str, rest: lis
 async def _song(event: AstrMessageEvent, store: BuddyStore, rest: list[str], packs: list[Pack]):
     if rest and rest[0].lower() in _DEL:
         if len(rest) != 3:
-            yield event.plain_result("用法：/rb pack song del <序号> <曲号>")
+            yield event.plain_result("用法：/pack song del <序号> <曲号>")
             return
         number = _index(rest[1], len(packs))
         if number is None or not rest[2].isdigit():
-            yield event.plain_result("序号或曲号对不上。先 /rb pack <序号>")
+            yield event.plain_result("序号或曲号对不上。先 /pack <序号>")
             return
         song = store.delete_pack_song(number, int(rest[2]))
         if song is None:
-            yield event.plain_result("序号或曲号对不上。先 /rb pack <序号>")
+            yield event.plain_result("序号或曲号对不上。先 /pack <序号>")
             return
         yield event.plain_result(f"已删曲 {song.title}")
         return
 
     if len(rest) < 4:
-        yield event.plain_result("用法：/rb pack song <序号> <等级> <做谱人> <曲名>")
+        yield event.plain_result("用法：/pack song <序号> <等级> <做谱人> <曲名>")
         return
     number = _index(rest[0], len(packs))
     if number is None:
-        yield event.plain_result("序号对不上。先 /rb pack 看接下来的包")
+        yield event.plain_result("序号对不上。先 /pack 看接下来的包")
         return
     level, charter = rest[1], rest[2]
     title = " ".join(rest[3:]).strip()
@@ -211,7 +211,7 @@ async def _song(event: AstrMessageEvent, store: BuddyStore, rest: list[str], pac
         return
     pack = store.add_pack_song(number, title, level, charter)
     if pack is None:
-        yield event.plain_result("序号对不上。先 /rb pack 看接下来的包")
+        yield event.plain_result("序号对不上。先 /pack 看接下来的包")
         return
     song = pack.songs[-1]
     yield event.plain_result(f"已加到 {number}. {pack.name}\n{len(pack.songs)}. {song.title}  {song.level}  {song.charter}")
