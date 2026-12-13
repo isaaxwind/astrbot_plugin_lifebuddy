@@ -33,6 +33,7 @@ from .lifebuddy.sleep import handle_sleep, handle_sleep_wake
 from .lifebuddy.song import SongRuntime, handle_natural_song
 from .lifebuddy.store import BuddyStore
 from .lifebuddy.symmetry import handle_symmetry, ingest_event_image
+from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
@@ -118,6 +119,28 @@ class LifeBuddy(Star):
         parts = event.message_str.split()
         args = parts[1:] if parts else []
         async for result in handle_pack(event, self.rb_runtime, args):
+            yield result
+
+    @filter.command("top")
+    async def top_cmd(self, event: AstrMessageEvent):
+        """物量榜：/top note 13  /top density 8"""
+        stop_event(event)
+        if self._public_blocked(event):
+            return
+        parts = event.message_str.split()
+        args = parts[1:] if parts else []
+        async for result in handle_top(event, self.store, self.rbdx, args):
+            yield result
+
+    @filter.command("bottom")
+    async def bottom_cmd(self, event: AstrMessageEvent):
+        """物量榜：/bottom note 12  /bottom density 15"""
+        stop_event(event)
+        if self._public_blocked(event):
+            return
+        parts = event.message_str.split()
+        args = parts[1:] if parts else []
+        async for result in handle_bottom(event, self.store, self.rbdx, args):
             yield result
 
     @filter.command("nick")

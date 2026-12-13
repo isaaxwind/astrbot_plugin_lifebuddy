@@ -30,6 +30,8 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rb who <昵称/QQ/@>` | 反查 QQ 再看别人绑的号 |
 | `/rb unbind` | 管理员解绑 |
 | `/pack` | 组内群看接下来 4 个包；管理员用 `/pack add`、`/pack song` 录入，`/pack done` 标成已发 |
+| `/top note <等级>` / `/top density <等级>` | 已发布谱该等级物量 / 密度最高的 10 首（先回「正在查询」） |
+| `/bottom note <等级>` / `/bottom density <等级>` | 该等级物量 / 密度最低的 10 首 |
 | `/advice` | 审核列表（带编号；管理页 `advice_group_ids` 开群） |
 | `/advice 未评` | 只列出自己还没写评的谱；编号与完整列表一致 |
 | `/advice <编号或SongID> [0\|1] [正文]` | 写评（1/ok 可空，默认 ok.；0/ng 必须写评） |

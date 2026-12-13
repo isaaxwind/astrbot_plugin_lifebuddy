@@ -218,6 +218,14 @@ class BuddyStore:
                 charter TEXT NOT NULL,
                 position INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chart_note_stats (
+                song_id INTEGER NOT NULL,
+                diff INTEGER NOT NULL,
+                notes INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (song_id, diff)
+            );
             """
         )
         cols = {
@@ -1083,6 +1091,37 @@ class BuddyStore:
         self._conn.execute("DELETE FROM pack_songs WHERE id = ?", (song.id,))
         self._conn.commit()
         return song
+
+    def get_chart_note_stats(self, song_id: int) -> dict[int, tuple[int, int]]:
+        rows = self._conn.execute(
+            """
+            SELECT diff, notes, end_ms FROM chart_note_stats
+            WHERE song_id = ?
+            """,
+            (int(song_id),),
+        ).fetchall()
+        out: dict[int, tuple[int, int]] = {}
+        for row in rows:
+            out[int(row["diff"])] = (int(row["notes"]), int(row["end_ms"]))
+        return out
+
+    def upsert_chart_note_stats(
+        self, song_id: int, stats: dict[int, tuple[int, int]]
+    ) -> None:
+        now = int(time.time())
+        for diff, (notes, end_ms) in stats.items():
+            self._conn.execute(
+                """
+                INSERT INTO chart_note_stats(song_id, diff, notes, end_ms, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(song_id, diff) DO UPDATE SET
+                    notes = excluded.notes,
+                    end_ms = excluded.end_ms,
+                    updated_at = excluded.updated_at
+                """,
+                (int(song_id), int(diff), int(notes), int(end_ms), now),
+            )
+        self._conn.commit()
 
 
 def _json_list(raw) -> list[str]:

@@ -9,7 +9,7 @@ OVERVIEW = (
     "生活好基友\n"
     "/help <指令>  看某一条的用法\n"
     "\n"
-    "/ask  /rbdx  /recommend  /pack  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
+    "/ask  /rbdx  /recommend  /pack  /top  /bottom  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
     "来首XXX  XXX是什么歌"
 )
 
@@ -66,6 +66,18 @@ TOPICS: dict[str, str] = {
         "/pack done <序号>  管理员，这个包发出去了\n"
         "/pack help  排包的全部用法\n"
         "只在组内群看；录入只有管理员能做"
+    ),
+    "top": (
+        "/top note <等级>  已发布谱该等级物量最多的 10 首\n"
+        "/top density <等级>  物量密度（note/秒）最高的 10 首\n"
+        "先回「正在查询」，下完谱包再出结果；结果会缓存\n"
+        "等级按 B/M/H 整数级，物量按单边 note"
+    ),
+    "bottom": (
+        "/bottom note <等级>  已发布谱该等级物量最少的 10 首\n"
+        "/bottom density <等级>  物量密度最低的 10 首\n"
+        "先回「正在查询」，下完谱包再出结果；结果会缓存\n"
+        "等级按 B/M/H 整数级，物量按单边 note"
     ),
     "rb": (
         "/rb bind  群里不能绑，请私聊机器人\n"
@@ -192,6 +204,8 @@ ALIASES = {
     "散包": "recommend",
     "pack": "pack",
     "排包": "pack",
+    "top": "top",
+    "bottom": "bottom",
     "rb": "rb",
     "bind": "rb",
     "绑号": "rb",

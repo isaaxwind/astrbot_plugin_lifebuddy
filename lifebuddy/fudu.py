@@ -72,7 +72,8 @@ def _clip(text: str, limit: int = 40) -> str:
 
 
 _CMD_HEADS = {
-    "help", "帮助", "ask", "rb", "rbdx", "recommend", "pack", "nick", "dib", "advice", "fight",
+    "help", "帮助", "ask", "rb", "rbdx", "recommend", "pack", "top", "bottom",
+    "nick", "dib", "advice", "fight",
     "复读", "fudu", "金句", "jiju", "city", "weather", "城市", "天气",
     "sleep", "睡觉",
     "左对称", "右对称", "上对称", "下对称", "倒放",
