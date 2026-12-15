@@ -31,6 +31,7 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rb unbind` | 管理员解绑 |
 | `/pack` | 组内群看接下来 4 个包；管理员用 `/pack add`、`/pack song` 录入，`/pack done` 标成已发 |
 | `/top note [等级]` / `/top density [等级]` | 已发布谱物量 / 密度最高的 10 首；不写等级=全曲（有缓存秒出；没有则拉 note JSON） |
+| `/top length [等级]` / `/bottom length [等级]` | 谱面时长最长 / 最短的 20 首（按歌去重；可带等级） |
 | `/bottom note [等级]` / `/bottom density [等级]` | 物量 / 密度最低的 10 首；不写等级=全曲（与 /top 共用缓存） |
 | `/top warm` / `/top warm <等级>` | 预热全部或某等级物量缓存（读 note JSON 文件头，不下谱包）；`/top cache` 看进度 |
 | `/advice` | 审核列表（带编号；管理页 `advice_group_ids` 开群） |
