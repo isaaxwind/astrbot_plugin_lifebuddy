@@ -68,6 +68,10 @@ class ParseArgsTests(unittest.TestCase):
         self.assertEqual((metric, level, err), ("note", None, None))
         metric, level, err = parse_rank_args(["density"])
         self.assertEqual((metric, level, err), ("density", None, None))
+        metric, level, err = parse_rank_args(["length"])
+        self.assertEqual((metric, level, err), ("length", None, None))
+        metric, level, err = parse_rank_args(["时长", "12"])
+        self.assertEqual((metric, level, err), ("length", 12, None))
 
     def test_bad_args(self):
         self.assertIsNotNone(parse_rank_args([])[2])
@@ -138,6 +142,33 @@ class RankingFormatTests(unittest.TestCase):
         first = text.splitlines()[1]
         self.assertTrue(first.startswith("1. 少"))
         self.assertIn("1.00/s", first)
+
+    def test_top_length_dedupes_songs_and_shows_20(self):
+        rows = [
+            ChartStatRow(1, "短", "A", 0, 10, "10", 50, 30000),
+            ChartStatRow(1, "短", "A", 2, 12, "12", 80, 30000),
+            ChartStatRow(2, "长", "B", 2, 13, "13", 100, 180000),
+            ChartStatRow(3, "中", "C", 1, 11, "11", 90, 90000),
+        ]
+        text = format_ranking("top", "length", None, rows)
+        self.assertIn("全曲 length 最长 Top 20", text)
+        lines = [line for line in text.splitlines()[1:] if line and not line.startswith("（")]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("1. 长 (H13)"))
+        self.assertIn("3:00.0", lines[0])
+        self.assertTrue(lines[1].startswith("2. 中 (M11)"))
+        self.assertTrue(lines[2].startswith("3. 短 (H12)"))
+        # Same song must appear once.
+        self.assertEqual(sum(1 for line in lines if "短" in line), 1)
+
+    def test_bottom_length(self):
+        rows = [
+            ChartStatRow(1, "短", "A", 2, 12, "12", 80, 30000),
+            ChartStatRow(2, "长", "B", 2, 13, "13", 100, 180000),
+        ]
+        text = format_ranking("bottom", "length", None, rows)
+        self.assertIn("length 最短 Bottom 20", text)
+        self.assertTrue(text.splitlines()[1].startswith("1. 短"))
 
     def test_meta_footer(self):
         meta = CollectMeta(3, 3, 1, 0, 2)

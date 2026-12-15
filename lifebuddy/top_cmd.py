@@ -17,11 +17,14 @@ from .rbdx import RbdxAPI
 from .store import BuddyStore
 
 TOP_N = 10
+LENGTH_N = 20
 USAGE = (
     "/top note [等级]  已发布谱物量最多的 10 首；不写等级=全曲\n"
     "/top density [等级]  物量密度（note/秒）最高的 10 首\n"
+    "/top length [等级]  谱面时长最长的 20 首（按歌去重）\n"
     "/bottom note [等级]  物量最少的 10 首\n"
     "/bottom density [等级]  密度最低的 10 首\n"
+    "/bottom length [等级]  谱面时长最短的 20 首（按歌去重）\n"
     "/top warm  预热全部已发布谱的物量缓存（可 /top warm <等级>）\n"
     "/top cache  看缓存进度\n"
     "等级按 B/M/H 整数级匹配，例如 13 含 13.0～13.x\n"
@@ -36,6 +39,10 @@ _METRIC_ALIASES = {
     "density": "density",
     "dens": "density",
     "密度": "density",
+    "length": "length",
+    "len": "length",
+    "时长": "length",
+    "时间": "length",
 }
 
 _WARM_LOCK = asyncio.Lock()
@@ -72,17 +79,40 @@ def parse_warm_args(args: list[str]) -> tuple[int | None, str | None]:
     return level, None
 
 
+def _metric_value(row: ChartStatRow, metric: str) -> float:
+    if metric == "note":
+        return float(row.notes)
+    if metric == "length":
+        return float(row.end_ms)
+    return row.density
+
+
+def _limit_for(metric: str) -> int:
+    return LENGTH_N if metric == "length" else TOP_N
+
+
 def _sort_key(row: ChartStatRow, metric: str, *, reverse: bool) -> tuple:
-    value = row.notes if metric == "note" else row.density
+    value = _metric_value(row, metric)
     if reverse:
         return (-value, row.song_id, row.diff)
     return (value, row.song_id, row.diff)
+
+
+def _format_duration(end_ms: int) -> str:
+    total = max(0.0, end_ms / 1000.0)
+    minutes = int(total // 60)
+    seconds = total % 60
+    if minutes:
+        return f"{minutes}:{seconds:04.1f}"
+    return f"{seconds:.1f}s"
 
 
 def _format_row(index: int, row: ChartStatRow, metric: str) -> str:
     head = f"{index}. {row.name} ({row.diff_label}{row.level_text})"
     if metric == "note":
         return f"{head}  {row.notes}"
+    if metric == "length":
+        return f"{head}  {_format_duration(row.end_ms)}"
     return f"{head}  {row.density:.2f}/s  ({row.notes} notes / {row.end_ms / 1000:.1f}s)"
 
 
@@ -92,12 +122,28 @@ def _scope_label(level: int | None) -> str:
 
 def _title(kind: str, metric: str, level: int | None) -> str:
     scope = _scope_label(level)
-    label = "note" if metric == "note" else "density"
+    limit = _limit_for(metric)
+    if metric == "note":
+        label, what_top, what_bottom = "note", "最多", "最少"
+    elif metric == "length":
+        label, what_top, what_bottom = "length", "最长", "最短"
+    else:
+        label, what_top, what_bottom = "density", "最高", "最低"
     if kind == "top":
-        what = "最多" if metric == "note" else "最高"
-        return f"{scope} {label} {what} Top {TOP_N}"
-    what = "最少" if metric == "note" else "最低"
-    return f"{scope} {label} {what} Bottom {TOP_N}"
+        return f"{scope} {label} {what_top} Top {limit}"
+    return f"{scope} {label} {what_bottom} Bottom {limit}"
+
+
+def _rows_for_metric(rows: list[ChartStatRow], metric: str) -> list[ChartStatRow]:
+    """Length ranks songs (one row each); note/density keep every chart."""
+    if metric != "length":
+        return rows
+    best: dict[int, ChartStatRow] = {}
+    for row in rows:
+        prev = best.get(row.song_id)
+        if prev is None or row.diff > prev.diff:
+            best[row.song_id] = row
+    return list(best.values())
 
 
 def format_ranking(
@@ -108,8 +154,9 @@ def format_ranking(
     meta: CollectMeta | None = None,
 ) -> str:
     reverse = kind == "top"
-    ordered = sorted(rows, key=lambda row: _sort_key(row, metric, reverse=reverse))
-    picked = ordered[:TOP_N]
+    scoped = _rows_for_metric(rows, metric)
+    ordered = sorted(scoped, key=lambda row: _sort_key(row, metric, reverse=reverse))
+    picked = ordered[: _limit_for(metric)]
     lines = [_title(kind, metric, level)]
     if not picked:
         if level is None:
@@ -120,8 +167,12 @@ def format_ranking(
     for index, row in enumerate(picked, start=1):
         lines.append(_format_row(index, row, metric))
     if meta is not None:
+        if metric == "length":
+            count_bit = f"统计 {len(scoped)} 首"
+        else:
+            count_bit = f"统计 {len(scoped)}/{meta.matched_charts} 张谱"
         lines.append(
-            f"（统计 {len(rows)}/{meta.matched_charts} 张谱；"
+            f"（{count_bit}；"
             f"本轮拉取 {meta.downloaded}，失败 {meta.failed}，缓存命中 {meta.from_cache}）"
         )
     return "\n".join(lines)

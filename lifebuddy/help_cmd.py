@@ -70,6 +70,7 @@ TOPICS: dict[str, str] = {
     "top": (
         "/top note [等级]  已发布谱物量最多的 10 首；不写等级=全曲\n"
         "/top density [等级]  物量密度（note/秒）最高的 10 首；不写等级=全曲\n"
+        "/top length [等级]  谱面时长最长的 20 首（按歌去重）\n"
         "/top warm  预热全部物量缓存（读 note JSON，不下谱包）；/top warm <等级> 只预热该等级\n"
         "/top cache  看缓存进度\n"
         "重复查走缓存；warm 完后 /top /bottom 秒出\n"
@@ -78,6 +79,7 @@ TOPICS: dict[str, str] = {
     "bottom": (
         "/bottom note [等级]  已发布谱物量最少的 10 首；不写等级=全曲\n"
         "/bottom density [等级]  物量密度最低的 10 首；不写等级=全曲\n"
+        "/bottom length [等级]  谱面时长最短的 20 首（按歌去重）\n"
         "缓存与 /top warm /top cache 共用\n"
         "等级按 B/M/H 整数级，物量按单边 note；note 为 1 的空谱不列入"
     ),
