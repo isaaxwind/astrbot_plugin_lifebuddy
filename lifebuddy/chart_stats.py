@@ -12,11 +12,20 @@ from typing import Any
 
 import aiohttp
 
-from .rbdx import RbdxAPI, format_level_label, song_charter
+from .rbdx import (
+    RbdxAPI,
+    format_level_label,
+    song_charter,
+    song_sp_level,
+    special_ext_id,
+)
 from .store import BuddyStore
 
-DIFF_LABELS = ("B", "M", "H")
+DIFF_LABELS = ("B", "M", "H", "SP")
 DIFF_ENTRIES = ("note_bas", "note_med", "note_har")
+DIFF_SP = 3
+# SPECIAL packages put the real chart in note_bas; med/har are placeholders.
+SP_JSON_ENTRY_DIFF = 0
 # Placeholder charts on chilundui expose a single-side note count of 1.
 EMPTY_CHART_NOTES = 1
 _FETCH_CONCURRENCY = 40
@@ -206,6 +215,7 @@ async def ensure_song_stats(
     needed_diffs: dict[int, set[int]],
     *,
     progress: ProgressCb | None = None,
+    url_overrides: dict[tuple[int, int], str] | None = None,
 ) -> tuple[int, int]:
     """Fetch and cache missing chart stats from note_*.json. Returns (ok_charts, failed)."""
     todo: list[tuple[int, int]] = []
@@ -224,6 +234,7 @@ async def ensure_song_stats(
     if not todo:
         return 0, 0
 
+    overrides = url_overrides or {}
     sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
     total = len(todo)
     finished = 0
@@ -233,7 +244,7 @@ async def ensure_song_stats(
 
     async def one(song_id: int, diff: int) -> None:
         nonlocal finished, ok, failed
-        url = note_json_url_for(song_id, diff, rbdx)
+        url = overrides.get((song_id, diff)) or note_json_url_for(song_id, diff, rbdx)
         tip: tuple[int, int] | None = None
         async with sem:
             try:
@@ -308,31 +319,142 @@ def missing_chart_count(
     return missing
 
 
-async def warm_chart_stats(
+def catalog_needed_for_color(
+    songs: list[dict[str, Any]],
+    diff: int,
+) -> tuple[dict[int, set[int]], list[dict[str, Any]]]:
+    """Build cache needs for one color (B/M/H/SP)."""
+    needed: dict[int, set[int]] = {}
+    selected: list[dict[str, Any]] = []
+    for song in songs:
+        try:
+            song_id = int(song.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if song_id <= 0:
+            continue
+        if diff == DIFF_SP:
+            if special_ext_id(song) is None or song_sp_level(song) is None:
+                continue
+            needed[song_id] = {DIFF_SP}
+            selected.append(song)
+            continue
+        levels = list(song.get("level") or [])
+        if diff >= len(levels):
+            continue
+        try:
+            value = int(levels[diff])
+        except (TypeError, ValueError):
+            continue
+        if value <= 0:
+            continue
+        needed[song_id] = {diff}
+        selected.append(song)
+    return needed, selected
+
+
+def _sp_level_text(song: dict[str, Any], level: int) -> str:
+    special = song.get("special") if isinstance(song.get("special"), dict) else {}
+    label = str((special or {}).get("ExtLevelLabel") or "").strip()
+    if label:
+        return label
+    try:
+        subdiff = int((special or {}).get("ExtSubdiff") or 0)
+    except (TypeError, ValueError):
+        subdiff = 0
+    return format_level_label(level, subdiff)
+
+
+def level_as_float(level: int, level_text: str) -> float:
+    text = str(level_text or "").strip()
+    if text:
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    return float(level)
+
+
+async def collect_diff_stats(
     store: BuddyStore,
     rbdx: RbdxAPI,
+    diff: int,
     *,
-    level: int | None = None,
     progress: ProgressCb | None = None,
-) -> CollectMeta:
-    """Prefetch missing note JSON headers into SQLite for one level or the whole catalog."""
+) -> tuple[list[ChartStatRow], CollectMeta]:
+    """Collect all published charts of one color (0=B,1=M,2=H,3=SP)."""
     songs = await rbdx.fetch_catalog("custom")
-    needed = catalog_needed_diffs(songs, level)
+    needed, selected = catalog_needed_for_color(songs, diff)
     if not needed:
-        return CollectMeta(0, 0, 0, 0, 0)
-    by_id = {int(song["id"]): song for song in songs if song.get("id") and int(song["id"]) in needed}
+        return [], CollectMeta(0, 0, 0, 0, 0)
+
+    overrides: dict[tuple[int, int], str] = {}
+    if diff == DIFF_SP:
+        for song in selected:
+            try:
+                song_id = int(song.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            ext_id = special_ext_id(song)
+            if ext_id is None:
+                continue
+            url = note_json_url_for(ext_id, SP_JSON_ENTRY_DIFF, rbdx)
+            if url:
+                overrides[(song_id, DIFF_SP)] = url
+
     ready, total, _missing = cache_coverage(store, needed)
     downloaded, failed = await ensure_song_stats(
-        store, rbdx, list(by_id.values()), needed, progress=progress
+        store,
+        rbdx,
+        selected,
+        needed,
+        progress=progress,
+        url_overrides=overrides or None,
     )
-    chart_count = sum(len(diffs) for diffs in needed.values())
-    return CollectMeta(
-        matched_charts=chart_count,
+
+    rows: list[ChartStatRow] = []
+    for song in selected:
+        try:
+            song_id = int(song.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        tip = store.get_chart_note_stats(song_id).get(diff)
+        if not tip:
+            continue
+        notes, end_ms = tip
+        if notes <= EMPTY_CHART_NOTES:
+            continue
+        if diff == DIFF_SP:
+            level_value = song_sp_level(song)
+            if level_value is None:
+                continue
+            level_text = _sp_level_text(song, level_value)
+        else:
+            try:
+                level_value = int((song.get("level") or [])[diff])
+            except (TypeError, ValueError, IndexError):
+                continue
+            level_text = _level_text(song, diff, level_value)
+        rows.append(
+            ChartStatRow(
+                song_id=song_id,
+                name=str(song.get("name") or "").strip() or str(song_id),
+                charter=song_charter(song),
+                diff=diff,
+                level=level_value,
+                level_text=level_text,
+                notes=notes,
+                end_ms=end_ms,
+            )
+        )
+    meta = CollectMeta(
+        matched_charts=sum(len(v) for v in needed.values()),
         unique_songs=total,
         downloaded=downloaded,
         failed=failed,
         from_cache=ready,
     )
+    return rows, meta
 
 
 async def collect_level_stats(

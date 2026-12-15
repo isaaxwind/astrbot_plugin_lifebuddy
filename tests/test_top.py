@@ -30,11 +30,9 @@ from lifebuddy.chart_stats import (
 from lifebuddy.store import BuddyStore
 from lifebuddy.top_cmd import (
     format_ranking,
-    format_warm_result,
     handle_bottom,
     handle_top,
     parse_rank_args,
-    parse_warm_args,
 )
 
 
@@ -106,13 +104,6 @@ class MatchingTests(unittest.TestCase):
         ]
         self.assertEqual(catalog_needed_diffs(songs, None), {1: {0, 1, 2}, 2: {0, 1, 2}})
         self.assertEqual(catalog_needed_diffs(songs, 13), {1: {2}, 2: {0, 1}})
-
-
-class WarmArgsTests(unittest.TestCase):
-    def test_all_and_level(self):
-        self.assertEqual(parse_warm_args([]), (None, None))
-        self.assertEqual(parse_warm_args(["13"]), (13, None))
-        self.assertIsNotNone(parse_warm_args(["x"])[1])
 
 
 class RankingFormatTests(unittest.TestCase):
@@ -382,22 +373,11 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("1. 多 (H13)  900", texts[1])
             store.close()
 
-    async def test_warm_already_cached(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = BuddyStore(Path(tmp) / "w.db")
-            store.upsert_chart_note_stats(1, {2: (10, 1000)})
-
-            class FakeRbdx:
-                settings = types.SimpleNamespace(rbdx_image_base="https://chilundui.com")
-
-                async def fetch_catalog(self, kind, force=False):
-                    return [{"id": 1, "name": "a", "level": [0, 0, 13]}]
-
-            event = Event("/top warm 13")
-            texts = [item async for item in handle_top(event, store, FakeRbdx(), ["warm", "13"])]
-            self.assertEqual(texts, [])
-            self.assertTrue(any("已全部缓存" in msg for msg in event.sent))
-            store.close()
+    async def test_warm_removed(self):
+        event = Event("/top warm")
+        texts = [item async for item in handle_top(event, None, None, ["warm"])]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("已取消 /top warm", texts[0])
 
     async def test_cache_status(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -418,11 +398,6 @@ class HandleTopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(texts, [])
             self.assertTrue(any("1/2" in msg and "还缺 1" in msg for msg in event.sent))
             store.close()
-
-    def test_format_warm_result(self):
-        text = format_warm_result(CollectMeta(9, 3, 2, 0, 1), level=None)
-        self.assertIn("全部已发布谱", text)
-        self.assertIn("本轮拉取 2", text)
 
 
 if __name__ == "__main__":
