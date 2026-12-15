@@ -10,7 +10,6 @@ from .chart_stats import (
     DIFF_SP,
     catalog_needed_for_color,
     collect_diff_stats,
-    level_as_float,
     missing_chart_count,
 )
 from .rbdx import RbdxAPI
@@ -21,8 +20,12 @@ USAGE = (
     "做完谱后按相近已发布谱推荐定级\n"
     "b/m/h/s = 绿/黄/红/蓝（SP）\n"
     "note 数按单边，与 /top 一致\n"
+    "12+ 的 .x 是档位不是小数；推荐按档位平均成小数\n"
     "例如：/bm b 300 120"
 )
+
+# 12 级及以上每级档位数；.x 是档位。14 显示为 14.0～14.6。
+_TIER_COUNT = {12: 10, 13: 8, 14: 7, 15: 8, 16: 3}
 
 _DIFF_ALIASES = {
     "b": 0,
@@ -97,29 +100,84 @@ def pick_neighbors(
     return scored[:limit]
 
 
-def average_level(neighbors: list[tuple[float, ChartStatRow]]) -> float | None:
+def parse_level_tier(level: int, level_text: str) -> tuple[int, int]:
+    """Return (major_level, 1-based tier). Untiered 12+ charts count as tier 1."""
+    text = str(level_text or "").strip()
+    major = int(level)
+    tier_disp: int | None = None
+    if text:
+        if "." in text:
+            head, tail = text.split(".", 1)
+            try:
+                major = int(head)
+                tier_disp = int(tail)
+            except ValueError:
+                pass
+        else:
+            try:
+                major = int(float(text))
+            except ValueError:
+                pass
+    if major < 12:
+        return major, 1
+    count = _TIER_COUNT.get(major, 1)
+    if tier_disp is None:
+        return major, 1
+    if major == 14:
+        # Labels are 14.0～14.6 (7 tiers). Untiered already handled above.
+        tier = tier_disp + 1
+    else:
+        tier = tier_disp
+    return major, max(1, min(count, tier))
+
+
+def to_new_score(level: int, level_text: str) -> float:
+    """Continuous new-scale score; below 12 are integers, 12+ use tier slots."""
+    major, tier = parse_level_tier(level, level_text)
+    if major < 12:
+        return float(major)
+    count = _TIER_COUNT.get(major, 1)
+    return major + (tier - 1) / count
+
+
+def to_old_score(level: int, level_text: str) -> float:
+    """Continuous old-scale score. 13+14 share old 11 across 15 tiers."""
+    major, tier = parse_level_tier(level, level_text)
+    if major < 3:
+        return 1.0
+    if major < 12:
+        return float(major - 2)
+    if major == 12:
+        return 10.0 + (tier - 1) / 10.0
+    if major == 13:
+        return 11.0 + (tier - 1) / 15.0
+    if major == 14:
+        return 11.0 + (8 + tier - 1) / 15.0
+    if major == 15:
+        return 12.0 + (tier - 1) / 8.0
+    if major == 16:
+        return 13.0 + (tier - 1) / 3.0
+    if major == 17:
+        return 14.0
+    return 15.0
+
+
+def average_scores(
+    neighbors: list[tuple[float, ChartStatRow]],
+) -> tuple[float, float] | None:
     if not neighbors:
         return None
-    total = sum(level_as_float(row.level, row.level_text) for _dist, row in neighbors)
-    return total / len(neighbors)
+    new_total = 0.0
+    old_total = 0.0
+    for _dist, row in neighbors:
+        new_total += to_new_score(row.level, row.level_text)
+        old_total += to_old_score(row.level, row.level_text)
+    n = len(neighbors)
+    return new_total / n, old_total / n
 
 
-def new_to_old_level(new_level: int | float) -> int:
-    """Convert new RB level scale to the old scale."""
-    new_i = int(round(float(new_level)))
-    if new_i < 3:
-        return 1
-    if new_i <= 12:
-        return new_i - 2
-    if new_i <= 14:
-        return 11
-    return new_i - 3
-
-
-def format_level_pair(new_level: float) -> str:
-    new_i = int(round(new_level))
-    old_i = new_to_old_level(new_i)
-    return f"{new_i}（新）{old_i}（旧）"
+def format_level_pair(new_score: float, old_score: float) -> str:
+    return f"{new_score:.1f}（新）{old_score:.1f}（旧）"
 
 
 def format_recommend(
@@ -134,10 +192,11 @@ def format_recommend(
     if not neighbors:
         lines.append("附近没有可参考的已发布谱")
         return "\n".join(lines)
-    avg = average_level(neighbors)
-    assert avg is not None
-    lines.append(f"相近 {len(neighbors)} 张平均：{avg:.1f}（新）")
-    lines.append(f"推荐等级：{format_level_pair(avg)}")
+    scores = average_scores(neighbors)
+    assert scores is not None
+    avg_new, avg_old = scores
+    lines.append(f"相近 {len(neighbors)} 张平均：{avg_new:.1f}（新）")
+    lines.append(f"推荐等级：{format_level_pair(avg_new, avg_old)}")
     lines.append("相近谱：")
     for index, (_dist, row) in enumerate(neighbors[:LIST_N], start=1):
         secs = row.end_ms / 1000.0
