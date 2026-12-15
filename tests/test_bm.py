@@ -23,6 +23,7 @@ from lifebuddy.bm_cmd import (
     format_old_level,
     format_recommend,
     handle_bm,
+    old_label_from_new_label,
     parse_bm_args,
     parse_level_tier,
     pick_neighbors,
@@ -125,7 +126,6 @@ class NeighborTests(unittest.TestCase):
         assert scores is not None
         avg_new, avg_old = scores
         self.assertAlmostEqual(avg_old, 11.0 + 6.5 / 14.0, places=5)
-        # Old >=10 shows tiers (11.x), not one-decimal averages.
         self.assertEqual(format_old_level(avg_old), "11.8")
         self.assertEqual(format_new_level(to_new_score(12, "12.10")), "12.10")
         self.assertEqual(format_old_level(10.0 + 9 / 10.0), "10.10")
@@ -134,6 +134,20 @@ class NeighborTests(unittest.TestCase):
             format_level_pair(avg_new, avg_old),
             f"{format_new_level(avg_new)}（新）11.8（旧）",
         )
+
+    def test_pair_tiers_match_except_13_14(self):
+        # 12.5 continuous mid is 12.4; old must still display 10.5, not 10.4.
+        mid_12 = to_new_score(12, "12.5")
+        self.assertEqual(format_new_level(mid_12), "12.5")
+        self.assertEqual(format_level_pair(mid_12, 10.4), "12.5（新）10.5（旧）")
+        self.assertEqual(old_label_from_new_label("12.5"), "10.5")
+        self.assertEqual(old_label_from_new_label("12.10"), "10.10")
+        self.assertEqual(old_label_from_new_label("15.3"), "12.3")
+        self.assertEqual(old_label_from_new_label("16.2"), "13.2")
+        self.assertEqual(old_label_from_new_label("13.8"), "11.8")
+        self.assertEqual(old_label_from_new_label("14.0"), "11.8")
+        self.assertEqual(old_label_from_new_label("14.1"), "11.9")
+        self.assertEqual(old_label_from_new_label("8.5"), "6.5")
 
 
 class HandleBmTests(unittest.IsolatedAsyncioTestCase):

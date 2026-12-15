@@ -38,7 +38,7 @@ from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
-@register("lifebuddy", "Isaax", "生活好基友", "1.2.9")
+@register("lifebuddy", "Isaax", "生活好基友", "1.2.10")
 class LifeBuddy(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
