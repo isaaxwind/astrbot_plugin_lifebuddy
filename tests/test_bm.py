@@ -18,8 +18,10 @@ except ImportError:
 
 from lifebuddy.bm_cmd import (
     average_level,
+    format_level_pair,
     format_recommend,
     handle_bm,
+    new_to_old_level,
     parse_bm_args,
     pick_neighbors,
 )
@@ -71,9 +73,22 @@ class NeighborTests(unittest.TestCase):
         self.assertEqual(level_as_float(9, "9.2"), 9.2)
         text = format_recommend(0, 300, 120, picked, CollectMeta(10, 4, 0, 0, 4))
         self.assertIn("绿谱定级参考", text)
-        self.assertIn("推荐等级：8.6", text)
+        # 8.6 -> round 9（新）7（旧）
+        self.assertIn("推荐等级：9（新）7（旧）", text)
         self.assertIn("近", text)
         self.assertNotIn("远", text)
+
+    def test_new_to_old_level(self):
+        self.assertEqual(new_to_old_level(1), 1)
+        self.assertEqual(new_to_old_level(2), 1)
+        self.assertEqual(new_to_old_level(6), 4)
+        self.assertEqual(new_to_old_level(12), 10)
+        self.assertEqual(new_to_old_level(13), 11)
+        self.assertEqual(new_to_old_level(14), 11)
+        self.assertEqual(new_to_old_level(15), 12)
+        self.assertEqual(new_to_old_level(18), 15)
+        self.assertEqual(format_level_pair(6), "6（新）4（旧）")
+        self.assertEqual(format_level_pair(8.6), "9（新）7（旧）")
 
 
 class HandleBmTests(unittest.IsolatedAsyncioTestCase):

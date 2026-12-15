@@ -104,6 +104,24 @@ def average_level(neighbors: list[tuple[float, ChartStatRow]]) -> float | None:
     return total / len(neighbors)
 
 
+def new_to_old_level(new_level: int | float) -> int:
+    """Convert new RB level scale to the old scale."""
+    new_i = int(round(float(new_level)))
+    if new_i < 3:
+        return 1
+    if new_i <= 12:
+        return new_i - 2
+    if new_i <= 14:
+        return 11
+    return new_i - 3
+
+
+def format_level_pair(new_level: float) -> str:
+    new_i = int(round(new_level))
+    old_i = new_to_old_level(new_i)
+    return f"{new_i}（新）{old_i}（旧）"
+
+
 def format_recommend(
     diff: int,
     notes: int,
@@ -118,8 +136,8 @@ def format_recommend(
         return "\n".join(lines)
     avg = average_level(neighbors)
     assert avg is not None
-    lines.append(f"相近 {len(neighbors)} 张平均：{avg:.1f}")
-    lines.append(f"推荐等级：{avg:.1f}")
+    lines.append(f"相近 {len(neighbors)} 张平均：{avg:.1f}（新）")
+    lines.append(f"推荐等级：{format_level_pair(avg)}")
     lines.append("相近谱：")
     for index, (_dist, row) in enumerate(neighbors[:LIST_N], start=1):
         secs = row.end_ms / 1000.0
