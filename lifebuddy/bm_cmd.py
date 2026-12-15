@@ -21,7 +21,7 @@ USAGE = (
     "b/m/h/s = 绿/黄/红/蓝（SP）\n"
     "note 数按单边，与 /top 一致\n"
     "12+ 的 .x 是档位不是小数；推荐按档位平均\n"
-    "旧≥10 推荐仍显示档位（如 10.10 / 11.12 / 13.2）\n"
+    "旧≥10 推荐仍显示档位（13.8≡14.0→11.8，14.1→11.9）\n"
     "例如：/bm b 300 120"
 )
 
@@ -142,7 +142,7 @@ def to_new_score(level: int, level_text: str) -> float:
 
 
 def to_old_score(level: int, level_text: str) -> float:
-    """Continuous old-scale score. 13+14 share old 11 across 15 tiers."""
+    """Continuous old-scale score. 13+14 share old 11 across 14 tiers (13.8≡14.0)."""
     major, tier = parse_level_tier(level, level_text)
     if major < 3:
         return 1.0
@@ -151,9 +151,11 @@ def to_old_score(level: int, level_text: str) -> float:
     if major == 12:
         return 10.0 + (tier - 1) / 10.0
     if major == 13:
-        return 11.0 + (tier - 1) / 15.0
+        # 13.1～13.8 → old 11.1～11.8
+        return 11.0 + (tier - 1) / 14.0
     if major == 14:
-        return 11.0 + (8 + tier - 1) / 15.0
+        # 14.0 与 13.8 同档（11.8）；14.1～14.6 → 11.9～11.14
+        return 11.0 + (6 + tier) / 14.0
     if major == 15:
         return 12.0 + (tier - 1) / 8.0
     if major == 16:
@@ -201,7 +203,7 @@ def format_old_level(old_score: float) -> str:
     """Below 10: decimal average. 10+: nearest old tier label (10.10 / 11.12 / 13.2)."""
     if old_score < 10:
         return f"{old_score:.1f}"
-    for major, count in ((13, 3), (12, 8), (11, 15), (10, 10)):
+    for major, count in ((13, 3), (12, 8), (11, 14), (10, 10)):
         if old_score >= major:
             tier = _score_to_tier(old_score, float(major), count)
             return f"{major}.{tier}"
