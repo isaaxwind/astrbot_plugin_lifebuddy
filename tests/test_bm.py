@@ -19,6 +19,8 @@ except ImportError:
 from lifebuddy.bm_cmd import (
     average_scores,
     format_level_pair,
+    format_new_level,
+    format_old_level,
     format_recommend,
     handle_bm,
     parse_bm_args,
@@ -116,7 +118,15 @@ class NeighborTests(unittest.TestCase):
         assert scores is not None
         avg_new, avg_old = scores
         self.assertAlmostEqual(avg_old, 11.4333, places=3)
-        self.assertEqual(format_level_pair(avg_new, avg_old), f"{avg_new:.1f}（新）{avg_old:.1f}（旧）")
+        # Old >=10 shows tiers (11.x), not 11.4 decimal.
+        self.assertEqual(format_old_level(avg_old), "11.8")
+        self.assertEqual(format_new_level(to_new_score(12, "12.10")), "12.10")
+        self.assertEqual(format_old_level(10.0 + 9 / 10.0), "10.10")
+        self.assertEqual(format_old_level(13.0 + 1 / 3.0), "13.2")
+        self.assertEqual(
+            format_level_pair(avg_new, avg_old),
+            f"{format_new_level(avg_new)}（新）11.8（旧）",
+        )
 
 
 class HandleBmTests(unittest.IsolatedAsyncioTestCase):

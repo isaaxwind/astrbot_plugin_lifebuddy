@@ -20,7 +20,8 @@ USAGE = (
     "做完谱后按相近已发布谱推荐定级\n"
     "b/m/h/s = 绿/黄/红/蓝（SP）\n"
     "note 数按单边，与 /top 一致\n"
-    "12+ 的 .x 是档位不是小数；推荐按档位平均成小数\n"
+    "12+ 的 .x 是档位不是小数；推荐按档位平均\n"
+    "旧≥10 推荐仍显示档位（如 10.10 / 11.12 / 13.2）\n"
     "例如：/bm b 300 120"
 )
 
@@ -176,8 +177,41 @@ def average_scores(
     return new_total / n, old_total / n
 
 
+def _score_to_tier(score: float, base: float, count: int) -> int:
+    """Map continuous score in [base, base+1) back to 1-based tier."""
+    raw = (score - base) * count + 1
+    return max(1, min(count, int(round(raw))))
+
+
+def format_new_level(new_score: float) -> str:
+    """Below 12: decimal average. 12+: nearest tier label (incl. 12.10 / 14.0)."""
+    if new_score < 12:
+        return f"{new_score:.1f}"
+    for major in (16, 15, 14, 13, 12):
+        if new_score >= major:
+            count = _TIER_COUNT[major]
+            tier = _score_to_tier(new_score, float(major), count)
+            if major == 14:
+                return f"14.{tier - 1}"
+            return f"{major}.{tier}"
+    return f"{new_score:.1f}"
+
+
+def format_old_level(old_score: float) -> str:
+    """Below 10: decimal average. 10+: nearest old tier label (10.10 / 11.12 / 13.2)."""
+    if old_score < 10:
+        return f"{old_score:.1f}"
+    for major, count in ((13, 3), (12, 8), (11, 15), (10, 10)):
+        if old_score >= major:
+            tier = _score_to_tier(old_score, float(major), count)
+            return f"{major}.{tier}"
+    if old_score < 15:
+        return "14"
+    return "15"
+
+
 def format_level_pair(new_score: float, old_score: float) -> str:
-    return f"{new_score:.1f}（新）{old_score:.1f}（旧）"
+    return f"{format_new_level(new_score)}（新）{format_old_level(old_score)}（旧）"
 
 
 def format_recommend(
@@ -195,7 +229,7 @@ def format_recommend(
     scores = average_scores(neighbors)
     assert scores is not None
     avg_new, avg_old = scores
-    lines.append(f"相近 {len(neighbors)} 张平均：{avg_new:.1f}（新）")
+    lines.append(f"相近 {len(neighbors)} 张平均：{format_new_level(avg_new)}（新）")
     lines.append(f"推荐等级：{format_level_pair(avg_new, avg_old)}")
     lines.append("相近谱：")
     for index, (_dist, row) in enumerate(neighbors[:LIST_N], start=1):
