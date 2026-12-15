@@ -17,15 +17,17 @@ except ImportError:
     sys.modules["astrbot.api.event"].AstrMessageEvent = object
 
 from lifebuddy.bm_cmd import (
-    average_level,
+    average_scores,
     format_level_pair,
     format_recommend,
     handle_bm,
-    new_to_old_level,
     parse_bm_args,
+    parse_level_tier,
     pick_neighbors,
+    to_new_score,
+    to_old_score,
 )
-from lifebuddy.chart_stats import ChartStatRow, CollectMeta, DIFF_SP, level_as_float
+from lifebuddy.chart_stats import ChartStatRow, CollectMeta, DIFF_SP
 from lifebuddy.store import BuddyStore
 
 
@@ -53,12 +55,36 @@ class ParseBmArgsTests(unittest.TestCase):
         self.assertIsNotNone(parse_bm_args(["b", "1", "120"])[3])
 
 
+class TierScoreTests(unittest.TestCase):
+    def test_parse_tiers(self):
+        self.assertEqual(parse_level_tier(8, "8"), (8, 1))
+        self.assertEqual(parse_level_tier(12, "12"), (12, 1))
+        self.assertEqual(parse_level_tier(12, "12.10"), (12, 10))
+        self.assertEqual(parse_level_tier(13, "13.7"), (13, 7))
+        self.assertEqual(parse_level_tier(14, "14.0"), (14, 1))
+        self.assertEqual(parse_level_tier(14, "14.6"), (14, 7))
+        self.assertEqual(parse_level_tier(16, "16.3"), (16, 3))
+
+    def test_old_score_mid_of_11(self):
+        # 13.7 / 13.8 sit near the middle of old 11's 15 tiers.
+        a = to_old_score(13, "13.7")
+        b = to_old_score(13, "13.8")
+        self.assertAlmostEqual(a, 11.0 + 6 / 15.0, places=5)
+        self.assertAlmostEqual(b, 11.0 + 7 / 15.0, places=5)
+        self.assertAlmostEqual((a + b) / 2, 11.4333, places=3)
+
+    def test_new_score_uses_tiers_not_float(self):
+        self.assertAlmostEqual(to_new_score(12, "12.10"), 12.9, places=5)
+        self.assertAlmostEqual(to_new_score(13, "13.1"), 13.0, places=5)
+        self.assertEqual(to_new_score(9, "9"), 9.0)
+
+
 class NeighborTests(unittest.TestCase):
     def _rows(self):
         return [
             ChartStatRow(1, "近", "A", 0, 8, "8", 295, 118000),
-            ChartStatRow(2, "远", "B", 0, 14, "14", 900, 200000),
-            ChartStatRow(3, "也近", "C", 0, 9, "9.2", 310, 122000),
+            ChartStatRow(2, "远", "B", 0, 14, "14.3", 900, 200000),
+            ChartStatRow(3, "也近", "C", 0, 9, "9", 310, 122000),
             ChartStatRow(4, "中", "D", 0, 10, "10", 400, 150000),
         ]
 
@@ -69,26 +95,28 @@ class NeighborTests(unittest.TestCase):
 
     def test_average_and_format(self):
         picked = pick_neighbors(self._rows(), target_notes=300, target_ms=120000, limit=2)
-        self.assertAlmostEqual(average_level(picked), (8 + 9.2) / 2, places=3)
-        self.assertEqual(level_as_float(9, "9.2"), 9.2)
+        scores = average_scores(picked)
+        assert scores is not None
+        avg_new, avg_old = scores
+        self.assertAlmostEqual(avg_new, 8.5, places=3)
+        self.assertAlmostEqual(avg_old, 6.5, places=3)
         text = format_recommend(0, 300, 120, picked, CollectMeta(10, 4, 0, 0, 4))
         self.assertIn("绿谱定级参考", text)
-        # 8.6 -> round 9（新）7（旧）
-        self.assertIn("推荐等级：9（新）7（旧）", text)
+        self.assertIn("推荐等级：8.5（新）6.5（旧）", text)
         self.assertIn("近", text)
         self.assertNotIn("远", text)
 
-    def test_new_to_old_level(self):
-        self.assertEqual(new_to_old_level(1), 1)
-        self.assertEqual(new_to_old_level(2), 1)
-        self.assertEqual(new_to_old_level(6), 4)
-        self.assertEqual(new_to_old_level(12), 10)
-        self.assertEqual(new_to_old_level(13), 11)
-        self.assertEqual(new_to_old_level(14), 11)
-        self.assertEqual(new_to_old_level(15), 12)
-        self.assertEqual(new_to_old_level(18), 15)
-        self.assertEqual(format_level_pair(6), "6（新）4（旧）")
-        self.assertEqual(format_level_pair(8.6), "9（新）7（旧）")
+    def test_high_tier_average_format(self):
+        rows = [
+            ChartStatRow(1, "a", "A", 2, 13, "13.7", 500, 120000),
+            ChartStatRow(2, "b", "B", 2, 13, "13.8", 510, 121000),
+        ]
+        scored = [(0.0, rows[0]), (0.0, rows[1])]
+        scores = average_scores(scored)
+        assert scores is not None
+        avg_new, avg_old = scores
+        self.assertAlmostEqual(avg_old, 11.4333, places=3)
+        self.assertEqual(format_level_pair(avg_new, avg_old), f"{avg_new:.1f}（新）{avg_old:.1f}（旧）")
 
 
 class HandleBmTests(unittest.IsolatedAsyncioTestCase):
@@ -105,7 +133,7 @@ class HandleBmTests(unittest.IsolatedAsyncioTestCase):
                 async def fetch_catalog(self, kind, force=False):
                     return [
                         {"id": 1, "name": "近", "Charter": "A", "level": [8, 10, 12], "levelLabels": ["8", "", ""]},
-                        {"id": 2, "name": "也近", "Charter": "B", "level": [9, 11, 13], "levelLabels": ["9.2", "", ""]},
+                        {"id": 2, "name": "也近", "Charter": "B", "level": [9, 11, 13], "levelLabels": ["9", "", ""]},
                         {"id": 3, "name": "远", "Charter": "C", "level": [14, 15, 16], "levelLabels": ["14", "", ""]},
                     ]
 
@@ -114,6 +142,8 @@ class HandleBmTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(texts, [])
             result = event.sent[-1]
             self.assertIn("推荐等级", result)
+            self.assertIn("（新）", result)
+            self.assertIn("（旧）", result)
             self.assertIn("近", result)
             self.assertIn("也近", result)
             store.close()
