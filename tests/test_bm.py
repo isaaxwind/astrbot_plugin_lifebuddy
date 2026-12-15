@@ -19,6 +19,8 @@ except ImportError:
 from lifebuddy.bm_cmd import (
     average_scores,
     format_level_pair,
+    format_new_level,
+    format_old_level,
     format_recommend,
     handle_bm,
     parse_bm_args,
@@ -66,12 +68,19 @@ class TierScoreTests(unittest.TestCase):
         self.assertEqual(parse_level_tier(16, "16.3"), (16, 3))
 
     def test_old_score_mid_of_11(self):
-        # 13.7 / 13.8 sit near the middle of old 11's 15 tiers.
+        # Old 11 has 14 tiers; 13.8 and 14.0 share 11.8; 14.1 is 11.9.
         a = to_old_score(13, "13.7")
         b = to_old_score(13, "13.8")
-        self.assertAlmostEqual(a, 11.0 + 6 / 15.0, places=5)
-        self.assertAlmostEqual(b, 11.0 + 7 / 15.0, places=5)
-        self.assertAlmostEqual((a + b) / 2, 11.4333, places=3)
+        c = to_old_score(14, "14.0")
+        d = to_old_score(14, "14.1")
+        self.assertAlmostEqual(a, 11.0 + 6 / 14.0, places=5)
+        self.assertAlmostEqual(b, 11.0 + 7 / 14.0, places=5)
+        self.assertAlmostEqual(c, b, places=5)
+        self.assertAlmostEqual(d, 11.0 + 8 / 14.0, places=5)
+        self.assertEqual(format_old_level(b), "11.8")
+        self.assertEqual(format_old_level(c), "11.8")
+        self.assertEqual(format_old_level(d), "11.9")
+        self.assertAlmostEqual((a + b) / 2, 11.0 + 6.5 / 14.0, places=5)
 
     def test_new_score_uses_tiers_not_float(self):
         self.assertAlmostEqual(to_new_score(12, "12.10"), 12.9, places=5)
@@ -115,8 +124,16 @@ class NeighborTests(unittest.TestCase):
         scores = average_scores(scored)
         assert scores is not None
         avg_new, avg_old = scores
-        self.assertAlmostEqual(avg_old, 11.4333, places=3)
-        self.assertEqual(format_level_pair(avg_new, avg_old), f"{avg_new:.1f}（新）{avg_old:.1f}（旧）")
+        self.assertAlmostEqual(avg_old, 11.0 + 6.5 / 14.0, places=5)
+        # Old >=10 shows tiers (11.x), not one-decimal averages.
+        self.assertEqual(format_old_level(avg_old), "11.8")
+        self.assertEqual(format_new_level(to_new_score(12, "12.10")), "12.10")
+        self.assertEqual(format_old_level(10.0 + 9 / 10.0), "10.10")
+        self.assertEqual(format_old_level(13.0 + 1 / 3.0), "13.2")
+        self.assertEqual(
+            format_level_pair(avg_new, avg_old),
+            f"{format_new_level(avg_new)}（新）11.8（旧）",
+        )
 
 
 class HandleBmTests(unittest.IsolatedAsyncioTestCase):
