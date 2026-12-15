@@ -21,7 +21,7 @@ USAGE = (
     "b/m/h/s = 绿/黄/红/蓝（SP）\n"
     "note 数按单边，与 /top 一致\n"
     "12+ 的 .x 是档位不是小数；推荐按档位平均\n"
-    "旧≥10 推荐仍显示档位（13.8≡14.0→11.8，14.1→11.9）\n"
+    "旧≥10 显示档位：12.N↔10.N（13/14 合为旧11；13.8≡14.0→11.8）\n"
     "例如：/bm b 300 120"
 )
 
@@ -212,8 +212,53 @@ def format_old_level(old_score: float) -> str:
     return "15"
 
 
-def format_level_pair(new_score: float, old_score: float) -> str:
-    return f"{format_new_level(new_score)}（新）{format_old_level(old_score)}（旧）"
+def old_label_from_new_label(new_label: str) -> str:
+    """Old display from new display. 12.N↔10.N, 15.N↔12.N, 16.N↔13.N; only 13/14 share 11."""
+    text = str(new_label or "").strip()
+    if not text:
+        return text
+    if "." in text:
+        head, tail = text.split(".", 1)
+        try:
+            major = int(head)
+            tier_disp = int(tail)
+        except ValueError:
+            return text
+    else:
+        try:
+            value = float(text)
+        except ValueError:
+            return text
+        if value < 12:
+            return f"{value - 2:.1f}"
+        major = int(value)
+        tier_disp = None
+
+    if major < 12:
+        try:
+            return f"{float(text) - 2:.1f}"
+        except ValueError:
+            return text
+    if major == 12:
+        return f"10.{tier_disp}"
+    if major == 13:
+        return f"11.{tier_disp}"
+    if major == 14:
+        # 14.0→11.8 … 14.6→11.14（与 13.8 同档）
+        return f"11.{8 + tier_disp}"
+    if major == 15:
+        return f"12.{tier_disp}"
+    if major == 16:
+        return f"13.{tier_disp}"
+    if major == 17:
+        return "14"
+    return "15"
+
+
+def format_level_pair(new_score: float, _old_score: float) -> str:
+    # Derive old from new so 12.N↔10.N (only 13/14 share old 11); no independent old rounding.
+    new_label = format_new_level(new_score)
+    return f"{new_label}（新）{old_label_from_new_label(new_label)}（旧）"
 
 
 def format_recommend(
