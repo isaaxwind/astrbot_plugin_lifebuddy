@@ -33,11 +33,12 @@ from .lifebuddy.sleep import handle_sleep, handle_sleep_wake
 from .lifebuddy.song import SongRuntime, handle_natural_song
 from .lifebuddy.store import BuddyStore
 from .lifebuddy.symmetry import handle_symmetry, ingest_event_image
+from .lifebuddy.bm_cmd import handle_bm
 from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
-@register("lifebuddy", "Isaax", "生活好基友", "1.2.5")
+@register("lifebuddy", "Isaax", "生活好基友", "1.2.6")
 class LifeBuddy(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -141,6 +142,17 @@ class LifeBuddy(Star):
         parts = event.message_str.split()
         args = parts[1:] if parts else []
         async for result in handle_bottom(event, self.store, self.rbdx, args):
+            yield result
+
+    @filter.command("bm")
+    async def bm_cmd(self, event: AstrMessageEvent):
+        """定级：/bm b 300 120"""
+        stop_event(event)
+        if self._public_blocked(event):
+            return
+        parts = event.message_str.split()
+        args = parts[1:] if parts else []
+        async for result in handle_bm(event, self.store, self.rbdx, args):
             yield result
 
     @filter.command("nick")

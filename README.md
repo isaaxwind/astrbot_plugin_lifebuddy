@@ -33,7 +33,8 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/top note [等级]` / `/top density [等级]` | 已发布谱物量 / 密度最高的 10 首；不写等级=全曲（有缓存秒出；没有则拉 note JSON） |
 | `/top length [等级]` / `/bottom length [等级]` | 谱面时长最长 / 最短的 20 首（按歌去重；可带等级） |
 | `/bottom note [等级]` / `/bottom density [等级]` | 物量 / 密度最低的 10 首；不写等级=全曲（与 /top 共用缓存） |
-| `/top warm` / `/top warm <等级>` | 预热全部或某等级物量缓存（读 note JSON 文件头，不下谱包）；`/top cache` 看进度 |
+| `/top cache` | 看物量缓存进度（缺缓存时 `/top` `/bottom` `/bm` 会自动补） |
+| `/bm <b\|m\|h\|s> <note数> <时长秒>` | 做完谱后按相近已发布谱推荐定级；例如 `/bm b 300 120` |
 | `/advice` | 审核列表（带编号；管理页 `advice_group_ids` 开群） |
 | `/advice 未评` | 只列出自己还没写评的谱；编号与完整列表一致 |
 | `/advice <编号或SongID> [0\|1] [正文]` | 写评（1/ok 可空，默认 ok.；0/ng 必须写评） |

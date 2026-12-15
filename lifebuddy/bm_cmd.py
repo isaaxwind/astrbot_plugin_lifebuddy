@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import asyncio
+
+from astrbot.api.event import AstrMessageEvent
+
+from .chart_stats import (
+    ChartStatRow,
+    CollectMeta,
+    DIFF_SP,
+    catalog_needed_for_color,
+    collect_diff_stats,
+    level_as_float,
+    missing_chart_count,
+)
+from .rbdx import RbdxAPI
+from .store import BuddyStore
+
+USAGE = (
+    "/bm <b|m|h|s> <note数> <时长秒>\n"
+    "做完谱后按相近已发布谱推荐定级\n"
+    "b/m/h/s = 绿/黄/红/蓝（SP）\n"
+    "note 数按单边，与 /top 一致\n"
+    "例如：/bm b 300 120"
+)
+
+_DIFF_ALIASES = {
+    "b": 0,
+    "bas": 0,
+    "basic": 0,
+    "绿": 0,
+    "绿谱": 0,
+    "m": 1,
+    "med": 1,
+    "medium": 1,
+    "黄": 1,
+    "黄谱": 1,
+    "h": 2,
+    "har": 2,
+    "hard": 2,
+    "红": 2,
+    "红谱": 2,
+    "s": DIFF_SP,
+    "sp": DIFF_SP,
+    "special": DIFF_SP,
+    "蓝": DIFF_SP,
+    "蓝谱": DIFF_SP,
+}
+
+_COLOR_NAMES = {0: "绿谱", 1: "黄谱", 2: "红谱", DIFF_SP: "蓝谱"}
+NEIGHBOR_N = 15
+LIST_N = 10
+
+
+def parse_bm_args(args: list[str]) -> tuple[int | None, int | None, float | None, str | None]:
+    """Return (diff, notes, seconds, error)."""
+    if len(args) < 3:
+        return None, None, None, USAGE
+    diff = _DIFF_ALIASES.get(args[0].strip().lower())
+    if diff is None:
+        return None, None, None, "难度写 b/m/h/s（绿/黄/红/蓝）"
+    try:
+        notes = int(args[1])
+    except ValueError:
+        return None, None, None, "note 数要写整数，例如 /bm b 300 120"
+    if notes <= 1:
+        return None, None, None, "note 数太小"
+    try:
+        seconds = float(args[2])
+    except ValueError:
+        return None, None, None, "时长要写秒数，例如 /bm b 300 120"
+    if seconds <= 0:
+        return None, None, None, "时长要大于 0"
+    return diff, notes, seconds, None
+
+
+def similarity_distance(
+    row: ChartStatRow, *, target_notes: int, target_ms: int
+) -> float:
+    note_rel = abs(row.notes - target_notes) / max(target_notes, 1)
+    time_rel = abs(row.end_ms - target_ms) / max(target_ms, 1)
+    return note_rel + time_rel
+
+
+def pick_neighbors(
+    rows: list[ChartStatRow],
+    *,
+    target_notes: int,
+    target_ms: int,
+    limit: int = NEIGHBOR_N,
+) -> list[tuple[float, ChartStatRow]]:
+    scored = [
+        (similarity_distance(row, target_notes=target_notes, target_ms=target_ms), row)
+        for row in rows
+    ]
+    scored.sort(key=lambda item: (item[0], item[1].song_id))
+    return scored[:limit]
+
+
+def average_level(neighbors: list[tuple[float, ChartStatRow]]) -> float | None:
+    if not neighbors:
+        return None
+    total = sum(level_as_float(row.level, row.level_text) for _dist, row in neighbors)
+    return total / len(neighbors)
+
+
+def format_recommend(
+    diff: int,
+    notes: int,
+    seconds: float,
+    neighbors: list[tuple[float, ChartStatRow]],
+    meta: CollectMeta | None = None,
+) -> str:
+    color = _COLOR_NAMES.get(diff, "?")
+    lines = [f"{color}定级参考（{notes} notes / {seconds:g}s）"]
+    if not neighbors:
+        lines.append("附近没有可参考的已发布谱")
+        return "\n".join(lines)
+    avg = average_level(neighbors)
+    assert avg is not None
+    lines.append(f"相近 {len(neighbors)} 张平均：{avg:.1f}")
+    lines.append(f"推荐等级：{avg:.1f}")
+    lines.append("相近谱：")
+    for index, (_dist, row) in enumerate(neighbors[:LIST_N], start=1):
+        secs = row.end_ms / 1000.0
+        lines.append(
+            f"{index}. {row.name} ({row.diff_label}{row.level_text})"
+            f"  {row.notes}n / {secs:.1f}s"
+        )
+    if len(neighbors) > LIST_N:
+        lines.append(f"…另有 {len(neighbors) - LIST_N} 张参与平均")
+    if meta is not None:
+        lines.append(
+            f"（样本池 {len(neighbors)}/{meta.matched_charts}；"
+            f"本轮拉取 {meta.downloaded}，失败 {meta.failed}，缓存命中 {meta.from_cache}）"
+        )
+    return "\n".join(lines)
+
+
+async def _safe_send(event: AstrMessageEvent, text: str) -> bool:
+    send = getattr(event, "send", None)
+    if send is None:
+        return False
+    try:
+        await send(event.plain_result(text))
+        return True
+    except Exception:
+        return False
+
+
+async def handle_bm(
+    event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxAPI, args: list[str]
+):
+    diff, notes, seconds, error = parse_bm_args(args)
+    if error:
+        yield event.plain_result(error)
+        return
+    assert diff is not None and notes is not None and seconds is not None
+    target_ms = int(round(seconds * 1000))
+
+    try:
+        songs = await rbdx.fetch_catalog("custom")
+        needed, _selected = catalog_needed_for_color(songs, diff)
+        missing = missing_chart_count(store, needed)
+        total = len(needed)
+    except Exception:
+        missing, total = -1, 0
+
+    color = _COLOR_NAMES.get(diff, "?")
+    if missing == 0 and total > 0:
+        status = f"正在定级（{color} {total} 首已缓存）"
+    elif missing > 0:
+        status = (
+            f"正在定级：{color}约 {total} 首，还需拉取 {missing} 张物量 JSON"
+            f"（只读文件头）"
+        )
+    else:
+        status = "正在定级"
+
+    if not await _safe_send(event, status):
+        yield event.plain_result(status)
+
+    last_progress = 0
+
+    async def on_progress(done: int, total_n: int) -> None:
+        nonlocal last_progress
+        if done == last_progress:
+            return
+        last_progress = done
+        await _safe_send(event, f"定级进度 {done}/{total_n}")
+
+    try:
+        rows, meta = await collect_diff_stats(
+            store, rbdx, diff, progress=on_progress
+        )
+        neighbors = pick_neighbors(
+            rows, target_notes=notes, target_ms=target_ms, limit=NEIGHBOR_N
+        )
+        text = format_recommend(diff, notes, seconds, neighbors, meta)
+        if not await _safe_send(event, text):
+            yield event.plain_result(text)
+    except asyncio.CancelledError:
+        await _safe_send(event, "定级被中断，已拉到的会留在缓存里，再打一次即可继续")
+        raise
+    except Exception:
+        if not await _safe_send(event, "定级失败，稍后再试"):
+            yield event.plain_result("定级失败，稍后再试")
