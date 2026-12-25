@@ -28,6 +28,7 @@ from .lifebuddy.rb_cmd import RbRuntime, handle_rb
 from .lifebuddy.rbdx import RbdxAPI
 from .lifebuddy.rbdx_cmd import handle_rbdx
 from .lifebuddy.recommend import handle_recommend
+from .lifebuddy.reply_image import pending_qq_images, recover_qq_reply_images
 from .lifebuddy.settings import Settings
 from .lifebuddy.sleep import handle_sleep, handle_sleep_wake
 from .lifebuddy.song import SongRuntime, handle_natural_song
@@ -38,7 +39,7 @@ from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
-@register("lifebuddy", "Isaax", "生活好基友", "1.2.10")
+@register("lifebuddy", "Isaax", "生活好基友", "1.2.11")
 class LifeBuddy(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -279,12 +280,29 @@ class LifeBuddy(Star):
         async for result in handle_symmetry(event, self.images, "reverse"):
             yield result
 
+    # 旧版 AstrBot 没有此钩子，仍可加载其他功能。
+    if hasattr(filter, "on_waiting_llm_request"):
+        @filter.on_waiting_llm_request()
+        async def prepare_reply_images(self, event: AstrMessageEvent):
+            if event.get_platform_name() != "aiocqhttp" or event.get_extra("provider_request"):
+                return
+            pending = list(pending_qq_images(event))
+            if not pending:
+                return
+            if self._public_blocked(event):
+                stop_event(event)
+                return
+            await recover_qq_reply_images(event, self.images, pending)
+
     @filter.on_llm_request()
     async def on_llm_request(self, event: AstrMessageEvent, req):
         if self._public_blocked(event):
             stop_event(event)
             return
         inject_speaker_prompt(event, req, self.store)
+        if event.get_extra("lifebuddy_reply_recovered", False):
+            # AstrBot 构建请求时已经读取了恢复后的图片。
+            return
         try:
             await inject_vision(event, req, self.images)
         except Exception as exc:
