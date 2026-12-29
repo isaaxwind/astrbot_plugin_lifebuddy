@@ -11,15 +11,14 @@ from .chart_stats import (
     _level_text, _sp_level_text, ensure_song_stats, note_json_url_for,
 )
 from .identity import mentioned_qqs, self_id, sender_qq
-from .rbdx import RbdxAPI, song_charter, song_sp_level, special_ext_id
+from .rbdx import RbdxAPI, parse_level_spec, song_charter, song_sp_level, special_ext_id
 from .store import BuddyStore
 
 LIMIT = 30
-USAGE = "用法：/release [@成员或QQ号或谱师别名] [整数等级]"
-TOO_MANY = "谱面太多了！"
+USAGE = "用法：/release [@成员或QQ号或谱师别名] [等级或档位]，例如 /release 12.10"
 
 
-def _target(event: AstrMessageEvent, store: BuddyStore) -> tuple[str, int | None]:
+def _target(event: AstrMessageEvent, store: BuddyStore) -> tuple[str, int | str | None]:
     parts = event.message_str.split(maxsplit=1)
     text = parts[1].strip() if len(parts) == 2 else ""
     targets = [qq for qq in mentioned_qqs(event) if qq != self_id(event)]
@@ -35,7 +34,7 @@ def _target(event: AstrMessageEvent, store: BuddyStore) -> tuple[str, int | None
         args = text.split()
         if args and re.fullmatch(r"@?[1-9]\d{4,11}", args[0]):
             qq = args.pop(0).lstrip("@")
-        elif args and not _is_level(args[0]):
+        elif args and parse_level_spec(args[0]) is None:
             name = args.pop(0).casefold()
             matches = {q for q, alias in store.list_charter_aliases() if alias.casefold() == name}
             if len(matches) > 1:
@@ -48,13 +47,10 @@ def _target(event: AstrMessageEvent, store: BuddyStore) -> tuple[str, int | None
         raise ValueError("拿不到 QQ 号")
     if not text:
         return qq, None
-    if not _is_level(text):
+    level = parse_level_spec(text)
+    if level is None:
         raise ValueError(USAGE)
-    return qq, int(text)
-
-
-def _is_level(text: str) -> bool:
-    return bool(re.fullmatch(r"[0-9]{1,2}", text)) and 1 <= int(text) <= 20
+    return qq, level
 
 
 # 曲库同时使用「甲(B/H) 乙(M)」「B/M：甲 H：乙」「甲（M：乙）」。
@@ -119,13 +115,21 @@ def _charts(song: dict, names: set[str]) -> list[ChartStatRow]:
     return rows
 
 
+def _tier(row: ChartStatRow) -> int | None:
+    # 12.10 是第十档，14.0 是第零档，不能用浮点数或字符串排序。
+    suffix = row.level_text.partition(".")[2]
+    return int(suffix) if suffix.isdecimal() else None
+
+
+def _rank_key(row: ChartStatRow) -> tuple:
+    tier = _tier(row)
+    # 未标档位的放最后；同档内缺物量的放最后。
+    return (tier is None, tier, not row.notes, row.notes, row.song_id, row.diff)
+
+
 def _average_label(rows: list[ChartStatRow]) -> str:
     level = rows[0].level
-    # 12.10 是第十档。无档位的条目仍参与 note 和密度统计。
-    tiers = [
-        int(tier) for row in rows
-        if (tier := row.level_text.partition(".")[2]).isdigit()
-    ]
+    tiers = [tier for row in rows if (tier := _tier(row)) is not None]
     if not tiers:
         return str(level)
     avg = mean(tiers)
@@ -137,7 +141,9 @@ def _average_label(rows: list[ChartStatRow]) -> str:
     return label
 
 
-async def _details(store: BuddyStore, rbdx: RbdxAPI, songs: dict, rows: list[ChartStatRow]) -> str:
+async def _details(
+    store: BuddyStore, rbdx: RbdxAPI, songs: dict, rows: list[ChartStatRow], title: str
+) -> str | None:
     needed: dict[int, set[int]] = {}
     overrides = {}
     for row in rows:
@@ -161,9 +167,9 @@ async def _details(store: BuddyStore, rbdx: RbdxAPI, songs: dict, rows: list[Cha
             row = replace(row, notes=tip[0], end_ms=tip[1])
         ranked.append(row)
     if not ranked:
-        return "没有这个等级的已发布谱面"
-    ranked.sort(key=lambda r: (not r.notes, r.notes, r.song_id, r.diff))
-    lines = [f"已发布 · {ranked[0].level} 级 · {len(ranked)} 张"]
+        return None
+    ranked.sort(key=_rank_key)
+    lines = [f"{title} · {len(ranked)} 张"]
     for i, row in enumerate(ranked, 1):
         artist = songs[row.song_id].get("artist") or "未知艺术家"
         stats = f"{row.notes} notes · {row.density:.2f}/s" if row.notes else "物量暂缺"
@@ -184,16 +190,19 @@ async def handle_release(event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxA
     except ValueError as exc:
         yield event.plain_result(str(exc))
         return
-    names = {name.strip().casefold() for name in store.charter_names(qq) if name.strip()}
+    # charter_names 依次返回登记称呼、群名片、谱师别名。
+    candidates = [name.strip() for name in store.charter_names(qq) if name.strip()]
+    display = next((name for name in candidates if name != qq), qq)
+    names = {name.casefold() for name in candidates}
     if not names:
-        yield event.plain_result("还没有对应的谱师名，请管理员用 /nick alias add 登记")
+        yield event.plain_result(f"{display} 还没有对应的谱师名，请管理员用 /nick alias add 登记")
         return
     try:
         catalog = await rbdx.fetch_catalog("custom")
     except Exception:
         catalog = []
     if not catalog:
-        yield event.plain_result("已发布谱面列表暂时连不上")
+        yield event.plain_result(f"{display}的已发布谱面暂时查不到，曲库连接失败")
         return
     # 有重复 ID 时保留带 SP 信息的记录。
     songs = {}
@@ -206,6 +215,8 @@ async def handle_release(event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxA
             songs[sid] = song
     overview = []
     rows = []
+    title = f"{display}的已发布"
+    scope = f"{level}级谱" if level is not None else "谱面"
     for song in songs.values():
         charts = _charts(song, names)
         if not charts:
@@ -215,14 +226,17 @@ async def handle_release(event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxA
             artist = song.get("artist") or "未知艺术家"
             overview.append(f"{len(overview) + 1}. {charts[0].name} — {artist}  {labels}")
         else:
-            rows.extend(r for r in charts if r.level == level)
+            rows.extend(r for r in charts if r.level == level or r.level_text == level)
         if len(overview) > LIMIT or len(rows) > LIMIT:
-            yield event.plain_result(TOO_MANY)
+            yield event.plain_result(f"{title}{scope}太多了！")
             return
+    text = None
     if overview:
-        text = "\n".join([f"已发布 · {len(overview)} 首", *overview])
+        text = "\n".join([f"{title} · {len(overview)} 首", *overview])
     elif rows:
-        text = await _details(store, rbdx, songs, rows)
-    else:
-        text = "没有这个等级的已发布谱面" if level else "没有找到已发布谱面，可用 /nick alias add 对齐谱师名"
+        text = await _details(store, rbdx, songs, rows, f"{title} · {level} 级")
+    if not text:
+        text = f"没有找到{title}{scope}"
+        if level is None:
+            text += "，可用 /nick alias add 对齐谱师名"
     yield event.plain_result(text)

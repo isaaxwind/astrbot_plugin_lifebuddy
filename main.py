@@ -40,7 +40,7 @@ from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
-@register("lifebuddy", "Isaax", "生活好基友", "1.2.12")
+@register("lifebuddy", "Isaax", "生活好基友", "1.2.13")
 class LifeBuddy(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -126,7 +126,7 @@ class LifeBuddy(Star):
 
     @filter.command("release")
     async def release_cmd(self, event: AstrMessageEvent):
-        """已发布谱面：/release [@成员或QQ号] [等级]"""
+        """已发布谱面：/release [@成员或QQ号或谱师别名] [等级或档位]"""
         stop_event(event)
         if self._public_blocked(event):
             return
