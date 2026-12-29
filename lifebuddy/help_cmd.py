@@ -9,7 +9,7 @@ OVERVIEW = (
     "生活好基友\n"
     "/help <指令>  看某一条的用法\n"
     "\n"
-    "/ask  /rbdx  /recommend  /pack  /top  /bottom  /bm  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
+    "/ask  /rbdx  /recommend  /pack  /release  /top  /bottom  /bm  /rb  /nick  /dib  /advice  /fight  /复读  /金句  /city  /weather  /sleep\n"
     "来首XXX  XXX是什么歌"
 )
 
@@ -66,6 +66,12 @@ TOPICS: dict[str, str] = {
         "/pack done <序号>  管理员，这个包发出去了\n"
         "/pack help  排包的全部用法\n"
         "只在组内群看；录入只有管理员能做"
+    ),
+    "release": (
+        "/release  我的已发布曲目和 B/M/H/SP 等级\n"
+        "/release 11  我的 11 级谱，按单边 note 数升序，附档位、密度和平均值\n"
+        "/release @成员 [等级]  也可以写 QQ 号或已登记的谱师别名\n"
+        "谱师名用 /nick alias add 对齐。最多返回 30 条"
     ),
     "top": (
         "/top note [等级]  已发布谱物量最多的 10 首；不写等级=全曲\n"

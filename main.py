@@ -28,6 +28,7 @@ from .lifebuddy.rb_cmd import RbRuntime, handle_rb
 from .lifebuddy.rbdx import RbdxAPI
 from .lifebuddy.rbdx_cmd import handle_rbdx
 from .lifebuddy.recommend import handle_recommend
+from .lifebuddy.release_cmd import handle_release
 from .lifebuddy.reply_image import pending_qq_images, recover_qq_reply_images
 from .lifebuddy.settings import Settings
 from .lifebuddy.sleep import handle_sleep, handle_sleep_wake
@@ -39,7 +40,7 @@ from .lifebuddy.top_cmd import handle_bottom, handle_top
 from .lifebuddy.weather import WeatherClient, handle_city, handle_weather
 
 
-@register("lifebuddy", "Isaax", "生活好基友", "1.2.11")
+@register("lifebuddy", "Isaax", "生活好基友", "1.2.12")
 class LifeBuddy(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -121,6 +122,16 @@ class LifeBuddy(Star):
         parts = event.message_str.split()
         args = parts[1:] if parts else []
         async for result in handle_pack(event, self.rb_runtime, args):
+            yield result
+
+    @filter.command("release")
+    async def release_cmd(self, event: AstrMessageEvent):
+        """已发布谱面：/release [@成员或QQ号] [等级]"""
+        stop_event(event)
+        if self._public_blocked(event):
+            return
+        observe(event, self.store)
+        async for result in handle_release(event, self.store, self.rbdx):
             yield result
 
     @filter.command("top")

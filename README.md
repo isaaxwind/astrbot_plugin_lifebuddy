@@ -30,6 +30,8 @@ AstrBot 插件：生活好基友。给做谱群 / 玩家群用。
 | `/rb who <昵称/QQ/@>` | 反查 QQ 再看别人绑的号 |
 | `/rb unbind` | 管理员解绑 |
 | `/pack` | 组内群看接下来 4 个包；管理员用 `/pack add`、`/pack song` 录入，`/pack done` 标成已发 |
+| `/release` / `/release 11` | 列出自己的已发布曲目及 B/M/H/SP 等级。指定整数等级时按单边 note 数升序逐谱列出，附平均等级（档位）、note 数及密度（note/秒） |
+| `/release @成员 [等级]` / `/release 12345678 12` | 查他人，可用 `/nick alias add` 登记的谱师别名。总览按曲目、等级查询按谱面计数，超过 30 条只回复“谱面太多了！” |
 | `/top note [等级]` / `/top density [等级]` | 已发布谱物量 / 密度最高的 10 首；不写等级=全曲（有缓存秒出；没有则拉 note JSON） |
 | `/top length [等级]` / `/bottom length [等级]` | 谱面时长最长 / 最短的 20 首（按歌去重；可带等级） |
 | `/bottom note [等级]` / `/bottom density [等级]` | 物量 / 密度最低的 10 首；不写等级=全曲（与 /top 共用缓存） |
