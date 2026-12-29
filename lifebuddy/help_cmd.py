@@ -69,8 +69,9 @@ TOPICS: dict[str, str] = {
     ),
     "release": (
         "/release  我的已发布曲目和 B/M/H/SP 等级\n"
-        "/release 11  我的 11 级谱，按单边 note 数升序，附档位、密度和平均值\n"
-        "/release @成员 [等级]  也可以写 QQ 号或已登记的谱师别名\n"
+        "/release 12  我的全部 12 级谱，先按档位升序，同档按单边 note 数升序\n"
+        "/release 12.10  只查 12 级第 10 档，附 note 数、密度和平均值\n"
+        "/release @成员 [等级或档位]  也可以写 QQ 号或已登记的谱师别名\n"
         "谱师名用 /nick alias add 对齐。最多返回 30 条"
     ),
     "top": (

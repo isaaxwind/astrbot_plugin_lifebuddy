@@ -71,12 +71,14 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.catalog.append(song(1))
         text = await self.query()
         self.api.fetch_catalog.assert_awaited_once_with("custom")
+        self.assertEqual(text.splitlines()[0], "Alice的已发布 · 1 首")
         self.assertIn("Song 1 — Artist 1  B5 / M11 / H12.4 / SP12.10", text)
         self.assertEqual(text.count("Song "), 1)
         self.fetch.assert_not_awaited()
 
     async def test_mention_qq_and_alias_resolve_all_names_without_substrings(self):
         expected = await self.query("987654")
+        self.assertEqual(expected.splitlines()[0], "Bob的已发布 · 2 首")
         self.assertIn("Song 2", expected)
         self.assertIn("Song 3", expected)
         self.assertNotIn("Song 4", expected)
@@ -103,13 +105,66 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         text = await self.query("12")
         paths = {c.args[1].split("/raw/")[1] for c in self.fetch.await_args_list}
         self.assertEqual(paths, {"1/note_har.json", "1001/note_bas.json"})
-        self.assertLess(text.index("SP12.10"), text.index("H12.4"))
+        self.assertLess(text.index("H12.4"), text.index("SP12.10"))
         self.assertEqual(text.count("Song 1 — Artist 1"), 2)
         self.assertIn("平均等级 12.7", text)
         self.assertIn("平均 note 数 500.00", text)
         self.assertIn("平均密度 5.50/s", text)
         self.assertEqual(await self.query("12"), text)
         self.assertEqual(self.fetch.await_count, 2)
+
+    async def test_exact_tenth_tier_is_distinct_from_first_and_keeps_sp(self):
+        self.catalog[:] = [with_sp(song(1, tier="12.1")), song(2, tier="12.10")]
+        self.fetch.side_effect = lambda _, url: (400, 80000) if "1001/" in url else (600, 100000)
+        text = await self.query("12.10")
+        self.assertEqual(text.splitlines()[0], "Alice的已发布 · 12.10 级 · 2 张")
+        self.assertLess(text.index("SP12.10"), text.index("H12.10"))
+        self.assertIn("平均等级 12.10", text)
+        self.assertIn("平均 note 数 500.00", text)
+        self.assertEqual(self.fetch.await_count, 2)
+        first = await self.query("12.1")
+        self.assertIn("H12.1 ·", first)
+        self.assertNotIn("12.10", first)
+        self.assertEqual(self.fetch.await_count, 3)
+
+    async def test_tier_for_other_member_uses_registered_name_not_sender(self):
+        self.store.set_nick("987654", "多多")
+        self.catalog[:] = [song(2, "Bobby", (4, 9, 14), "14.3"), song(3, "Bob")]
+        self.store.upsert_chart_note_stats(2, {2: (480, 120000)})
+        text = await self.query("@A B(987654) 14.3", ["900000", "987654"])
+        self.assertEqual(text.splitlines()[0], "多多的已发布 · 14.3 级 · 1 张")
+        self.assertEqual(text, await self.query("987654 14.3"))
+        self.assertEqual(text, await self.query("Bob 14.3"))
+        self.assertNotIn("Song 3", text)
+        self.fetch.assert_not_awaited()
+
+    async def test_numeric_tier_then_notes_with_untiered_last(self):
+        tiers = ["12", "12.10", "12.9", "12.2", "12.2", "12.2"]
+        self.catalog[:] = [song(i, tier=t) for i, t in enumerate(tiers, 1)]
+        for sid, notes in enumerate([100, 200, 300, 500, 400], 1):
+            self.store.upsert_chart_note_stats(sid, {2: (notes, 100000)})
+        text = await self.query("12")
+        self.assertEqual(text.splitlines()[0], "Alice的已发布 · 12 级 · 6 张")
+        self.assertEqual([line.split()[2] for line in text.splitlines()[1:7]],
+                         ["5", "4", "6", "3", "2", "1"])
+
+    async def test_exact_zero_tier_does_not_match_untiered(self):
+        self.catalog[:] = [song(1, levels=(4, 7, 14), tier="14"),
+                           song(2, levels=(4, 7, 14), tier="14.0")]
+        text = await self.query("14.0")
+        self.assertNotIn("Song 1", text)
+        self.assertIn("Song 2", text)
+        self.assertIn("平均等级 14.0", text)
+
+    async def test_limit_after_tier_filter_includes_target_name_and_scope(self):
+        self.store.set_nick("987654", "多多")
+        self.catalog[:] = [song(i, "Bob", (6, 11, 12), "12.10") for i in range(1, 32)]
+        self.assertEqual(await self.query("987654 6"), "多多的已发布6级谱太多了！")
+        self.assertEqual(await self.query("Bob 12.10"), "多多的已发布12.10级谱太多了！")
+        self.fetch.assert_not_awaited()
+        self.catalog[-1]["levelLabels"][2] = "12.1"
+        self.assertIn("多多的已发布 · 12.10 级 · 30 张", await self.query("987654 12.10"))
+        self.assertEqual(self.fetch.await_count, 30)
 
     async def test_four_equal_levels_count_four_and_preserve_zero_tier(self):
         entry = with_sp(song(1, levels=(14, 14, 14)), 14, "14.0")
@@ -126,8 +181,8 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.catalog[:] = [song(i) for i in range(1, 31)]
         self.assertIn("30. Song 30", await self.query())
         self.catalog.append(song(31, levels=(3, 6, 12)))
-        self.assertEqual(await self.query(), "谱面太多了！")
-        self.assertEqual(await self.query("12"), "谱面太多了！")
+        self.assertEqual(await self.query(), "Alice的已发布谱面太多了！")
+        self.assertEqual(await self.query("12"), "Alice的已发布12级谱太多了！")
         self.fetch.assert_not_awaited()
         self.assertIn("30. Song 30", await self.query("11"))
         self.assertEqual(self.fetch.await_count, 30)
@@ -135,7 +190,7 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_sp_triggers_limit_only_in_level_view(self):
         self.catalog[:] = [with_sp(song(i)) for i in range(1, 17)]
         self.assertIn("16 首", await self.query())
-        self.assertEqual(await self.query("12"), "谱面太多了！")
+        self.assertEqual(await self.query("12"), "Alice的已发布12级谱太多了！")
         self.fetch.assert_not_awaited()
 
     async def test_missing_stats_are_not_zeros_and_placeholder_is_excluded(self):
@@ -174,7 +229,7 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("平均 note 数 600.00", text)
 
     async def test_invalid_queries_and_missing_member_do_not_fetch(self):
-        for arg in ("0", "21", "12.4", "987654 11 12", "abc"):
+        for arg in ("0", "21", "12.", "12.1.0", "987654 11 12", "abc"):
             self.assertEqual(await self.query(arg), USAGE)
         self.assertIn("一位", await self.query("", ["222222", "333333"]))
         self.assertIn("/nick alias add", await self.query("888888"))
@@ -183,8 +238,8 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.api.fetch_catalog.assert_not_awaited()
 
     async def test_no_match_and_unavailable_catalog(self):
-        self.assertIn("没有这个等级", await self.query("16"))
+        self.assertEqual("没有找到Alice的已发布16级谱", await self.query("16"))
         self.api.fetch_catalog.return_value = []
-        self.assertIn("连不上", await self.query())
+        self.assertIn("Alice的已发布谱面暂时查不到", await self.query())
         self.api.fetch_catalog.side_effect = TimeoutError
-        self.assertIn("连不上", await self.query())
+        self.assertIn("Alice的已发布谱面暂时查不到", await self.query())
