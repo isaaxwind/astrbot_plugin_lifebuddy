@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import tempfile
@@ -18,6 +19,7 @@ except ImportError:
     sys.modules["astrbot.api"].logger = logging.getLogger("release-test")
     sys.modules["astrbot.api.event"].AstrMessageEvent = object
 
+from lifebuddy.rbdx import RbdxAPI, linked_catalog
 from lifebuddy.release_cmd import USAGE, handle_release
 from lifebuddy.settings import Settings
 from lifebuddy.store import BuddyStore
@@ -36,8 +38,10 @@ def song(sid, charter="Alice", levels=(5, 11, 12), tier="12.4"):
     }
 
 
-def with_sp(entry, level=12, label="12.10"):
+def with_sp(entry, level=12, label="12.10", author="Alice"):
     entry["special"] = {"ExtID": 1000 + entry["id"], "ExtLevel": level, "ExtLevelLabel": label}
+    if author:
+        entry["special"]["chartAuthor"] = author
     return entry
 
 
@@ -51,7 +55,10 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.store.add_charter_alias("987654", "Bob")
         self.store.add_charter_alias("987654", "Bobby")
         self.catalog = [with_sp(song(1)), song(2, "bob"), song(3, "Bobby"), song(4, "Bobcat")]
-        self.api = SimpleNamespace(settings=Settings(), fetch_catalog=AsyncMock(return_value=self.catalog))
+        self.api = RbdxAPI(Settings())
+        self.api.fetch_catalog = AsyncMock(return_value=self.catalog)
+        self.api.fetch_song_meta = AsyncMock(return_value=None)
+        self.addAsyncCleanup(self.api.close)
         self.fetch = AsyncMock(return_value=None)
         p = patch("lifebuddy.chart_stats._fetch_note_json_stats", self.fetch)
         p.start()
@@ -170,7 +177,8 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         entry = with_sp(song(1, levels=(14, 14, 14)), 14, "14.0")
         entry["levelLabels"] = ["14.1", "14.2", "14.3"]
         self.catalog[:] = [entry]
-        self.store.upsert_chart_note_stats(1, {d: (400 - d * 50, 100000) for d in range(4)})
+        self.store.upsert_chart_note_stats(1, {d: (400 - d * 50, 100000) for d in range(3)})
+        self.store.upsert_chart_note_stats(1001, {0: (250, 100000)})
         text = await self.query("14")
         self.assertEqual(text.count("Song 1"), 4)
         self.assertIn("SP14.0", text)
@@ -209,16 +217,151 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
             song(1, "Alice(B/H) Bob(M)"), song(2, "B/M：Bob H：Alice"),
             song(3, "Alice（M：Bob）"), song(4, "Alice & Bob"), song(5, "Alicex"),
         ]
-        self.assertEqual((await self.query("11")).count("Song "), 1)
-        self.assertEqual((await self.query("987654 11")).count("Song "), 4)
-        self.assertEqual((await self.query("12")).count("Song "), 4)
-        self.assertEqual((await self.query("987654 12")).count("Song "), 1)
+        self.assertEqual((await self.query("11")).count("Song "), 0)
+        self.assertEqual((await self.query("987654 11")).count("Song "), 3)
+        self.assertEqual((await self.query("12")).count("Song "), 3)
+        self.assertEqual((await self.query("987654 12")).count("Song "), 0)
 
     async def test_numeric_alias_and_multiple_aliases_do_not_duplicate_a_chart(self):
         self.store.add_charter_alias("987654", "54")
-        self.catalog[:] = [song(1, "54 & Bobby"), song(2, "154")]
+        self.catalog[:] = [song(1, "54(B/H) Bobby(M)"), song(2, "154")]
         self.assertEqual((await self.query("54")).count("Song "), 1)
         self.assertEqual(await self.query("54"), await self.query("987654"))
+
+    async def test_votum_independent_sp_author_in_overview_filter_and_averages(self):
+        primary = song(500100052, "饱满", (5, 10, 14), "14.3")
+        primary["name"] = "Votum stellarum"
+        primary["special"] = {"ExtID": 500100928, "ExtLevel": 14, "ExtLevelLabel": "14.2"}
+        self.catalog[:] = [primary]
+        self.api.fetch_song_meta.return_value = {
+            "songId": 500100928, "chartAuthor": "清泉", "creator": "饱满",
+        }
+        self.store.set_nick("123456", "饱满")
+        self.store.set_nick("987654", "清泉")
+        self.store.upsert_chart_note_stats(500100052, {2: (781, 127000), 3: (999, 100000)})
+        self.store.upsert_chart_note_stats(500100928, {0: (764, 134700)})
+        self.assertIn("H14.3", await self.query("14.3"))
+        self.api.fetch_song_meta.assert_not_awaited()
+        main, special = await asyncio.gather(self.query(), self.query("987654"))
+        self.assertTrue(main.endswith("B5 / M10 / H14.3"))
+        self.assertIn("Votum stellarum", special)
+        self.assertTrue(special.endswith("  SP14.2"))
+        for arg, keep, exclude, notes in [
+            ("14", "H14.3", "SP14.2", 781), ("987654 14", "SP14.2", "H14.3", 764),
+        ]:
+            text = await self.query(arg)
+            self.assertIn(keep, text)
+            self.assertNotIn(exclude, text)
+            self.assertIn(f"平均 note 数 {notes}.00", text)
+        self.assertNotIn("Votum", await self.query("14.2"))
+        self.assertIn("SP14.2", await self.query("@清泉(987654) 14.2", ["987654"]))
+        self.api.fetch_song_meta.assert_awaited_once_with(500100928)
+        self.fetch.assert_not_awaited()
+
+    async def test_four_different_authors_same_level_and_tier(self):
+        entry = with_sp(song(1, "B:Alice M:Bob H:Carol", (12, 12, 12)), 12, "12.4", "Dave")
+        entry["levelLabels"] = ["12.4"] * 3
+        self.catalog[:] = [entry]
+        self.store.set_nick("333333", "Carol")
+        self.store.set_nick("444444", "Dave")
+        self.store.upsert_chart_note_stats(1, {i: (100 * (i+1), 100000) for i in range(3)})
+        self.store.upsert_chart_note_stats(1001, {0: (400, 100000)})
+        for qq, color, notes in [
+            ("123456", "B", 100), ("987654", "M", 200),
+            ("333333", "H", 300), ("444444", "SP", 400),
+        ]:
+            self.assertTrue((await self.query(qq)).endswith(f"  {color}12.4"))
+            result = await self.query(f"{qq} 12.4")
+            self.assertIn(f"{color}12.4 · {notes} notes", result)
+            self.assertIn("· 1 张", result)
+            self.assertIn(f"平均 note 数 {notes}.00", result)
+        self.api.fetch_song_meta.assert_not_awaited()
+
+    async def test_unmarked_collaborations_are_not_guessed_or_split_by_position(self):
+        self.catalog[:] = [
+            song(1, "Alice/Bob/Carol"), song(2, "Alice、Bob、Carol"), song(3, "Alice & Bob"),
+            song(4, "AliceVSCarol"), song(5, "Bob feat.Alice"),
+            with_sp(song(6, "Alice & Bob"), author="Bob"),
+        ]
+        self.assertNotIn("Song ", await self.query())
+        self.assertEqual((await self.query("987654")).splitlines()[1:],
+                         ["1. Song 6 — Artist 6  SP12.10"])
+
+    async def test_missing_special_credit_never_inherits_main_or_uploader(self):
+        self.catalog[:] = [with_sp(song(1), author=None)]
+        self.api.fetch_song_meta.side_effect = TimeoutError
+        text = await self.query()
+        self.assertIn("B5 / M11 / H12.4", text)
+        self.assertNotIn("SP12.10", text)
+        self.assertIn("未计入", text)
+        self.assertNotIn("Song 1", await self.query("12.10"))
+        self.api.fetch_song_meta.assert_awaited_once()
+        self.api._sp_meta[1001] = (0, None)
+        self.api.fetch_song_meta.side_effect = None
+        self.api.fetch_song_meta.return_value = {"songId": 1001, "creator": "Alice"}
+        self.assertNotIn("SP12.10", await self.query())
+        self.fetch.assert_not_awaited()
+
+    async def test_flat_special_link_and_standalone_rows_are_not_extra_bmh_charts(self):
+        primary = dict(song(1), hasSpecial=True, specialID="66")
+        sp = song(66, "Bob", (14, 14, 14))
+        sp["levelLabels"] = ["14.2"] * 3
+        self.catalog[:] = linked_catalog([sp, primary])
+        self.assertEqual(len(self.catalog), 1)
+        self.assertTrue((await self.query("Bob")).endswith("  SP14.2"))
+        self.assertNotIn("SP", await self.query())
+        self.api.fetch_song_meta.assert_not_awaited()
+
+    async def test_flat_link_only_fetches_separate_sp_row_and_skips_disabled_links(self):
+        self.catalog[:] = [dict(song(1), hasSpecial=1, specialID=123),
+                           dict(song(2), hasSpecial=False, specialID=456)]
+        self.api.fetch_song_meta.return_value = {
+            "songId": 123, "chartAuthor": "Bob",
+            "difficulties": [{"difficulty": 0, "level": 1},
+                             {"difficulty": 3, "level": 14, "levelLabel": "14.3"}],
+        }
+        self.assertTrue((await self.query("987654")).endswith("  SP14.3"))
+        self.api.fetch_song_meta.assert_awaited_once_with(123)
+
+    async def test_limit_uses_owned_difficulties_only(self):
+        self.catalog[:] = [with_sp(song(i), author="Bob") for i in range(1, 17)]
+        self.assertIn("· 16 张", await self.query("12"))
+        self.assertIn("· 16 张", await self.query("987654 12"))
+
+    async def test_separators_between_explicit_tags_do_not_change_ownership(self):
+        self.catalog[:] = [song(1, "Alice(B)/Bob(M)/Carol(H)"), song(2, "B:Alice/M:Bob/H:Carol"),
+                           song(3, "Alice(B)、Bob(M)、Carol(H)")]
+        for name, label in [("Alice", "B5"), ("Bob", "M11"), ("Carol", "H12.4")]:
+            self.store.set_nick("123456", name)
+            result = await self.query()
+            self.assertEqual([line.split()[-1] for line in result.splitlines()[1:]], [label] * 3)
+
+    async def test_explicit_difficulty_fields_override_package_name(self):
+        entry = song(1, "Alice")
+        entry["difficulties"] = [{"difficulty": 1, "chartAuthor": "Bob"}]
+        self.catalog[:] = [entry]
+        self.assertTrue((await self.query()).endswith("  B5 / H12.4"))
+        self.assertTrue((await self.query("Bob")).endswith("  M11"))
+
+    async def test_wrong_package_and_unmarked_collaboration_not_credited_to_sp(self):
+        self.catalog[:] = [with_sp(song(1), author=None), with_sp(song(2), author="Alice、Bob")]
+        self.api.fetch_song_meta.return_value = {"songId": 1, "chartAuthor": "Alice"}
+        self.assertNotIn("SP12.10", await self.query())
+        self.assertNotIn("SP12.10", await self.query("Bob"))
+
+    async def test_switching_sp_ids_changes_author_and_note_source(self):
+        self.catalog[:] = [dict(song(1), hasSpecial=True, specialID=501)]
+        self.api.fetch_song_meta.side_effect = [
+            {"songId": 501, "level": 14, "subdiff": 11, "chartAuthor": "Bob"},
+            {"songId": 502, "level": 14, "subdiff": 11, "chartAuthor": "Alice"},
+        ]
+        self.fetch.side_effect = [(300, 60000), (600, 60000)]
+        self.assertIn("SP14.3 · 300 notes", await self.query("Bob 14.3"))
+        self.catalog[0]["specialID"] = 502
+        self.assertNotIn("SP14.3", await self.query("Bob 14.3"))
+        self.assertIn("SP14.3 · 600 notes", await self.query("14.3"))
+        self.assertEqual([call.args[1].split("/raw/")[1] for call in self.fetch.await_args_list],
+                         ["501/note_bas.json", "502/note_bas.json"])
 
     async def test_untiered_chart_counts_towards_notes_but_does_not_invent_a_tier(self):
         self.catalog[:] = [song(1, tier="12"), song(2, tier="12.10")]
