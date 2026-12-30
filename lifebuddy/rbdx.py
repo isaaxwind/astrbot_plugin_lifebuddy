@@ -112,7 +112,7 @@ def compile_search_pattern(query: str) -> re.Pattern[str] | None:
 
 
 def song_charter(song: dict[str, Any]) -> str:
-    for key in ("Charter", "charter", "chart_author", "ChartAuthor"):
+    for key in ("Charter", "charter", "chart_author", "ChartAuthor", "chartAuthor"):
         value = str(song.get(key) or "").strip()
         if value:
             return value
@@ -190,14 +190,15 @@ def song_sp_level(song: dict[str, Any]) -> int | None:
 
 
 def special_ext_id(song: dict[str, Any]) -> int | None:
-    special = song.get("special")
-    if not isinstance(special, dict):
+    if str(song.get("hasSpecial", True)).lower() in ("false", "0"):
         return None
+    special = song.get("special") or {}
     try:
-        n = int(special.get("ExtID") or 0)
+        ext = special.get("ExtID") if isinstance(special, dict) else None
+        n = int(ext or song.get("specialID") or song.get("specialId") or 0)
     except (TypeError, ValueError):
         return None
-    return n if n > 0 else None
+    return n if n > 0 and str(n) != str(song.get("id")) else None
 
 
 def is_standalone_special(song: dict[str, Any], special_ids: set[int]) -> bool:
@@ -209,6 +210,23 @@ def is_standalone_special(song: dict[str, Any], special_ids: set[int]) -> bool:
         return True
     name = str(song.get("name") or "").strip().upper()
     return name.endswith("(SPECIAL)") and not song.get("special")
+
+
+def linked_catalog(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the SP package's own metadata when the catalog includes both rows."""
+    special_ids = {ext for song in raw if (ext := special_ext_id(song)) is not None}
+    by_id = {str(song.get("id")): song for song in raw}
+    catalog = []
+    for song in raw:
+        if is_standalone_special(song, special_ids):
+            continue
+        ext = special_ext_id(song)
+        if ext and str(ext) in by_id:
+            special = dict(song["special"]) if isinstance(song.get("special"), dict) else {}
+            special.update(ExtID=ext, linkedSong=by_id[str(ext)])
+            song = {**song, "special": special}
+        catalog.append(song)
+    return catalog
 
 
 def active_levels(song: dict[str, Any]) -> list[int]:
@@ -379,6 +397,9 @@ class RbdxAPI:
         self._catalog_at: dict[str, float] = {}
         self._catalog_url: dict[str, str] = {}
         self._fail_until: dict[str, float] = {}
+        self._sp_meta: dict[int, tuple[float, dict[str, Any] | None]] = {}
+        self._sp_locks: dict[int, asyncio.Lock] = {}
+        self._sp_limit = asyncio.Semaphore(6)
 
     def jacket_url(self, song_id: int) -> str:
         return f"{self.settings.rbdx_image_base}/data/rbdx/image/song/{song_id}.png"
@@ -610,12 +631,7 @@ class RbdxAPI:
         songs = data.get("songs") if isinstance(data, dict) else None
         if isinstance(songs, list):
             raw = [song for song in songs if isinstance(song, dict) and song.get("id")]
-            special_ids = {
-                ext for song in raw if (ext := special_ext_id(song)) is not None
-            }
-            catalog = [
-                song for song in raw if not is_standalone_special(song, special_ids)
-            ]
+            catalog = linked_catalog(raw)
             self._catalogs[kind] = catalog
             self._catalog_at[kind] = now
             self._catalog_url[kind] = url
@@ -762,6 +778,23 @@ class RbdxAPI:
         data = await self._bot_request("GET", "/song", params=params)
         song = data.get("song") if isinstance(data, dict) else None
         return song if isinstance(song, dict) else None
+
+    async def fetch_special_meta(self, ext_id: int) -> dict[str, Any] | None:
+        """The parent song's difficulty=3 still returns the parent charter."""
+        async with self._sp_locks.setdefault(ext_id, asyncio.Lock()):
+            expires, cached = self._sp_meta.get(ext_id, (0, None))
+            if time.monotonic() < expires:
+                return cached
+            async with self._sp_limit:
+                try:
+                    meta = await asyncio.wait_for(self.fetch_song_meta(ext_id), timeout=6)
+                except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError, OSError):
+                    meta = None
+            if meta and str(meta.get("songId", meta.get("id", ext_id))) != str(ext_id):
+                meta = None
+            ttl = CATALOG_TTL_SEC if meta and song_charter(meta) else CATALOG_FAIL_COOLDOWN_SEC
+            self._sp_meta[ext_id] = (time.monotonic() + ttl, meta)
+            return meta
 
     async def fetch_recent_play(self, account_name: str) -> dict[str, Any] | None:
         data = await self._bot_request(

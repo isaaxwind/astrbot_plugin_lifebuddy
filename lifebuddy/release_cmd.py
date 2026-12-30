@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import replace
 from statistics import mean
@@ -8,10 +9,12 @@ from astrbot.api.event import AstrMessageEvent
 
 from .chart_stats import (
     DIFF_LABELS, DIFF_SP, EMPTY_CHART_NOTES, SP_JSON_ENTRY_DIFF, ChartStatRow,
-    _level_text, _sp_level_text, ensure_song_stats, note_json_url_for,
+    _level_text, _sp_level_text, ensure_song_stats,
 )
 from .identity import mentioned_qqs, self_id, sender_qq
-from .rbdx import RbdxAPI, parse_level_spec, song_charter, song_sp_level, special_ext_id
+from .rbdx import (
+    RbdxAPI, format_level_label, parse_level_spec, song_charter, song_sp_level, special_ext_id,
+)
 from .store import BuddyStore
 
 LIMIT = 30
@@ -56,14 +59,14 @@ def _target(event: AstrMessageEvent, store: BuddyStore) -> tuple[str, int | str 
 # 曲库同时使用「甲(B/H) 乙(M)」「B/M：甲 H：乙」「甲（M：乙）」。
 _PUNCTUATION = str.maketrans("（）：", "():")
 _COLORS = r"(?:SP|[BMH])(?:/(?:SP|[BMH]))*"
-_SUFFIX = re.compile(rf"([^()、\s]+)\(({_COLORS})\)", re.I)
-_PREFIX = re.compile(rf"({_COLORS}):\s*([^()\s、]+)", re.I)
-_JOINT = re.compile(r"、|/|＆|&(?=\s*\S)|\s*feat\.\s*|VS", re.I)
+_NAME = r"[^()、,，/＆&\s]+&?"
+_SUFFIX = re.compile(rf"({_NAME})\(({_COLORS})\)", re.I)
+_PREFIX = re.compile(rf"({_COLORS}):\s*({_NAME})", re.I)
+_JOINT = re.compile(r"[、/,，＆+]|&(?=\s*\S)|\s*feat\.\s*|VS", re.I)
 
 
-def _credits(credit: str, names: set[str]) -> set[str]:
-    if credit.casefold() in names:
-        return set(DIFF_LABELS)
+def _credits(credit: str, *, special: bool = False) -> dict[str, str]:
+    """Resolve marked assignments. Never guess an ordering for multiple names."""
     text = credit.translate(_PUNCTUATION)
     assigned = {
         color.upper(): name
@@ -73,46 +76,120 @@ def _credits(credit: str, names: set[str]) -> set[str]:
     for colors, name in _PREFIX.findall(text):
         for color in colors.split("/"):
             assigned[color.upper()] = name
-    if assigned:
-        default = _PREFIX.sub("", _SUFFIX.sub("", text)).strip(" ()、")
-        return {
-            color for color in DIFF_LABELS
-            if assigned.get(color, default).casefold() in names
-        }
-    authors = _JOINT.split(text.replace("(", "、").replace(")", ""))
-    if any(author.strip().casefold() in names for author in authors):
-        return set(DIFF_LABELS)
-    return set()
+    # 七姑（M：冷妈）中的七姑负责其余主谱。未标难度的联名不分摊。
+    default = _PREFIX.sub("", _SUFFIX.sub("", text)).replace("()", "").strip(" 、,，/")
+    if default and not _JOINT.search(default):
+        for color in (("SP",) if special else DIFF_LABELS[:DIFF_SP]):
+            assigned.setdefault(color, default)
+    return assigned
 
 
-def _charts(song: dict, names: set[str]) -> list[ChartStatRow]:
-    charter = song_charter(song)
-    colors = _credits(charter, names)
-    if not colors:
-        return []
+def _matches(author: str, names: set[str]) -> bool:
+    # 保留 Pumpking（多多）等单人别名，不对姓名做子串匹配。
+    text = author.translate(_PUNCTUATION).casefold()
+    return bool(text) and (text in names or any(
+        part.strip() in names for part in re.split(r"[()]", text)
+    ))
+
+
+def _difficulty_meta(song: dict, diff: int) -> dict:
+    for item in song.get("difficulties") or []:
+        if isinstance(item, dict) and str(item.get("difficulty")) == str(diff):
+            return item
+    return {}
+
+
+def _main_charts(song: dict, names: set[str]) -> list[ChartStatRow]:
+    credits = _credits(song_charter(song))
     levels = list(song.get("level") or [])
     rows = []
-    for diff, color in enumerate(DIFF_LABELS):
-        if color not in colors:
+    for diff, color in enumerate(DIFF_LABELS[:DIFF_SP]):
+        author = song_charter(_difficulty_meta(song, diff)) or credits.get(color, "")
+        if not _matches(author, names):
             continue
-        if diff == DIFF_SP:
-            level = song_sp_level(song)
-            if not level:
-                continue
-            label = _sp_level_text(song, level) if level >= 12 else str(level)
-        else:
-            try:
-                level = int(levels[diff])
-            except (IndexError, ValueError, TypeError):
-                continue
-            if level <= 0:
-                continue
-            label = _level_text(song, diff, level) if level >= 12 else str(level)
+        try:
+            level = int(levels[diff])
+        except (IndexError, ValueError, TypeError):
+            continue
+        if level <= 0:
+            continue
+        label = _level_text(song, diff, level) if level >= 12 else str(level)
         rows.append(ChartStatRow(
             song_id=int(song["id"]), name=song.get("name") or str(song["id"]),
-            charter=charter, diff=diff, level=level, level_text=label, notes=0, end_ms=0,
+            charter=author, diff=diff, level=level, level_text=label, notes=0, end_ms=0,
         ))
     return rows
+
+
+def _in_scope(level: int, label: str, query: int | str | None) -> bool:
+    return query is None or query == level or query == label
+
+
+def _special_info(song: dict, meta: dict) -> tuple[str, int | None, str]:
+    """SP 的等级优先读关联信息，署名只取独立谱包或 SP 自己的字段。"""
+    special = song["special"] if isinstance(song.get("special"), dict) else {}
+    detail = _difficulty_meta(meta, DIFF_SP)
+    author = (
+        song_charter(detail) or song_charter(meta) or song_charter(special)
+        or str(special.get("ExtCharter") or "").strip()
+    )
+    level = song_sp_level(song)
+    if level:
+        return author, level, _sp_level_text(song, level)
+    # 仅提供 hasSpecial / specialID 时，按独立包的 SP 记录补齐等级。
+    source = detail or meta
+    raw_level = source.get("level")
+    if isinstance(raw_level, (list, tuple)):
+        raw_level = raw_level[0] if raw_level else None
+    try:
+        level = int(raw_level)
+    except (TypeError, ValueError):
+        return author, None, ""
+    if level <= 0:
+        return author, None, ""
+    labels = source.get("levelLabels")
+    label = source.get("levelLabel")
+    if not label and isinstance(labels, (list, tuple)) and labels:
+        label = labels[0]
+    subdiff = source.get("subdiff")
+    if isinstance(subdiff, (list, tuple)):
+        subdiff = subdiff[0] if subdiff else 0
+    try:
+        tier = int(subdiff or 0)
+    except (TypeError, ValueError):
+        tier = 0
+    return author, level, str(label or format_level_label(level, tier))
+
+
+async def _special_chart(
+    rbdx: RbdxAPI, song: dict, names: set[str], query: int | str | None,
+) -> tuple[ChartStatRow | None, bool]:
+    """返回匹配的 SP 和是否缺失元数据。不能用主谱署名预筛 SP。"""
+    ext = special_ext_id(song)
+    if not ext:
+        return None, False
+    special = song["special"] if isinstance(song.get("special"), dict) else {}
+    author, level, label = _special_info(song, special.get("linkedSong") or {})
+    if level and not _in_scope(level, label, query):
+        return None, False
+    if not author or not level:
+        try:
+            meta = await asyncio.wait_for(rbdx.fetch_special_meta(ext), timeout=15)
+        except (TimeoutError, OSError, RuntimeError, ValueError):
+            return None, True
+        author, level, label = _special_info(song, meta or {})
+    if not author or not level:
+        return None, True
+    if not _in_scope(level, label, query):
+        return None, False
+    # 独立包中只有 SP 可计入，不能把它的占位 B/M/H 当作三张主谱。
+    credit = _credits(author, special=True).get("SP", "")
+    if not _matches(credit, names):
+        return None, False
+    return ChartStatRow(
+        song_id=int(song["id"]), name=song.get("name") or str(song["id"]),
+        charter=credit, diff=DIFF_SP, level=level, level_text=label, notes=0, end_ms=0,
+    ), False
 
 
 def _tier(row: ChartStatRow) -> int | None:
@@ -144,23 +221,21 @@ def _average_label(rows: list[ChartStatRow]) -> str:
 async def _details(
     store: BuddyStore, rbdx: RbdxAPI, songs: dict, rows: list[ChartStatRow], title: str
 ) -> str | None:
+    # 物量缓存也以实际包 ID 和 JSON 难度为键。SP 换绑后不复用旧包物量。
     needed: dict[int, set[int]] = {}
-    overrides = {}
+    sources = {}
     for row in rows:
-        sid = row.song_id
-        if row.diff == DIFF_SP:
-            ext = special_ext_id(songs[sid])
-            if not ext:
-                continue
-            overrides[sid, DIFF_SP] = note_json_url_for(ext, SP_JSON_ENTRY_DIFF, rbdx)
-        needed.setdefault(sid, set()).add(row.diff)
-    await ensure_song_stats(
-        store, rbdx, [songs[sid] for sid in needed], needed, url_overrides=overrides
-    )
+        sid, diff = row.song_id, row.diff
+        if diff == DIFF_SP:
+            sid, diff = special_ext_id(songs[sid]), SP_JSON_ENTRY_DIFF
+        sources[row.song_id, row.diff] = sid, diff
+        needed.setdefault(sid, set()).add(diff)
+    await ensure_song_stats(store, rbdx, [{"id": sid} for sid in needed], needed)
 
     ranked = []
     for row in rows:
-        tip = store.get_chart_note_stats(row.song_id).get(row.diff)
+        sid, diff = sources[row.song_id, row.diff]
+        tip = store.get_chart_note_stats(sid).get(diff)
         if tip and tip[0] <= EMPTY_CHART_NOTES:
             continue
         if tip and tip[1] > 0:
@@ -193,7 +268,7 @@ async def handle_release(event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxA
     # charter_names 依次返回登记称呼、群名片、谱师别名。
     candidates = [name.strip() for name in store.charter_names(qq) if name.strip()]
     display = next((name for name in candidates if name != qq), qq)
-    names = {name.casefold() for name in candidates}
+    names = {name.translate(_PUNCTUATION).casefold() for name in candidates}
     if not names:
         yield event.plain_result(f"{display} 还没有对应的谱师名，请管理员用 /nick alias add 登记")
         return
@@ -213,30 +288,51 @@ async def handle_release(event: AstrMessageEvent, store: BuddyStore, rbdx: RbdxA
             continue
         if sid > 0 and (sid not in songs or special_ext_id(song)):
             songs[sid] = song
-    overview = []
-    rows = []
     title = f"{display}的已发布"
     scope = f"{level}级谱" if level is not None else "谱面"
-    for song in songs.values():
-        charts = _charts(song, names)
-        if not charts:
-            continue
-        if level is None:
-            labels = " / ".join(f"{r.diff_label}{r.level_text}" for r in charts)
-            artist = song.get("artist") or "未知艺术家"
-            overview.append(f"{len(overview) + 1}. {charts[0].name} — {artist}  {labels}")
-        else:
-            rows.extend(r for r in charts if r.level == level or r.level_text == level)
-        if len(overview) > LIMIT or len(rows) > LIMIT:
-            yield event.plain_result(f"{title}{scope}太多了！")
-            return
+    matches: dict[int, list[ChartStatRow]] = {}
+    for sid, song in songs.items():
+        charts = [r for r in _main_charts(song, names) if _in_scope(r.level, r.level_text, level)]
+        if charts:
+            matches[sid] = charts
+
+    def too_many() -> bool:
+        return (len(matches) if level is None else sum(map(len, matches.values()))) > LIMIT
+
+    if too_many():
+        yield event.plain_result(f"{title}{scope}太多了！")
+        return
+
+    specials = await asyncio.gather(*(
+        _special_chart(rbdx, song, names, level)
+        for song in songs.values() if special_ext_id(song)
+    ))
+    for chart, _ in specials:
+        if chart:
+            matches.setdefault(chart.song_id, []).append(chart)
+    if too_many():
+        yield event.plain_result(f"{title}{scope}太多了！")
+        return
+
     text = None
-    if overview:
-        text = "\n".join([f"{title} · {len(overview)} 首", *overview])
-    elif rows:
+    if matches and level is None:
+        overview = [f"{title} · {len(matches)} 首"]
+        for sid in songs:
+            if sid not in matches:
+                continue
+            charts = matches[sid]
+            labels = " / ".join(f"{r.diff_label}{r.level_text}" for r in charts)
+            artist = songs[sid].get("artist") or "未知艺术家"
+            overview.append(f"{len(overview)}. {charts[0].name} — {artist}  {labels}")
+        text = "\n".join(overview)
+    elif matches:
+        rows = [r for charts in matches.values() for r in charts]
         text = await _details(store, rbdx, songs, rows, f"{title} · {level} 级")
+    missing = sum(unknown for _, unknown in specials)
     if not text:
         text = f"没有找到{title}{scope}"
-        if level is None:
+        if level is None and not missing:
             text += "，可用 /nick alias add 对齐谱师名"
+    if missing:
+        text += f"\n曲库中有 {missing} 张 SP 暂未查到独立署名或等级，未计入。"
     yield event.plain_result(text)
